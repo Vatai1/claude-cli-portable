@@ -43,10 +43,12 @@ export type AttributionTexts = {
 
 /**
  * Returns attribution text for commits and PRs based on user settings.
- * Handles:
+ * Attribution is off by default in this build — it is opt-in:
+ * - Custom attribution settings (settings.attribution.commit/pr) are used
+ *   verbatim; fields left unset stay disabled
+ * - The deprecated includeCoAuthoredBy setting enables the default trailer
+ *   and byline only when explicitly set to true
  * - Dynamic model name via getPublicModelName()
- * - Custom attribution settings (settings.attribution.commit/pr)
- * - Backward compatibility with deprecated includeCoAuthoredBy setting
  * - Remote mode: returns session URL for attribution
  */
 export function getAttributionTexts(): AttributionTexts {
@@ -67,6 +69,23 @@ export function getAttributionTexts(): AttributionTexts {
     return { commit: '', pr: '' }
   }
 
+  const settings = getInitialSettings()
+
+  // Custom attribution is explicit intent: use it verbatim. Fields left
+  // unset stay disabled — attribution is opt-in by default in this build.
+  if (settings.attribution) {
+    return {
+      commit: settings.attribution.commit ?? '',
+      pr: settings.attribution.pr ?? '',
+    }
+  }
+
+  // Backward compatibility: deprecated includeCoAuthoredBy setting.
+  // Off by default — only an explicit true opts in.
+  if (settings.includeCoAuthoredBy !== true) {
+    return { commit: '', pr: '' }
+  }
+
   // @[MODEL LAUNCH]: Update the hardcoded fallback model name below (guards against codename leaks).
   // For internal repos, use the real model name. For external repos,
   // fall back to "Claude Opus 4.6" for unrecognized models to avoid leaking codenames.
@@ -78,21 +97,6 @@ export function getAttributionTexts(): AttributionTexts {
       : 'Claude Opus 4.6'
   const defaultAttribution = `🤖 Generated with [Claude Code](${PRODUCT_URL})`
   const defaultCommit = `Co-Authored-By: ${modelName} <noreply@anthropic.com>`
-
-  const settings = getInitialSettings()
-
-  // New attribution setting takes precedence over deprecated includeCoAuthoredBy
-  if (settings.attribution) {
-    return {
-      commit: settings.attribution.commit ?? defaultCommit,
-      pr: settings.attribution.pr ?? defaultAttribution,
-    }
-  }
-
-  // Backward compatibility: deprecated includeCoAuthoredBy setting
-  if (settings.includeCoAuthoredBy === false) {
-    return { commit: '', pr: '' }
-  }
 
   return { commit: defaultCommit, pr: defaultAttribution }
 }
@@ -287,6 +291,8 @@ async function getTranscriptStats(): Promise<{
  * Format: "🤖 Generated with Claude Code (93% 3-shotted by claude-opus-4-5)"
  *
  * Rules:
+ * - Attribution is opt-in: returns '' unless includeCoAuthoredBy is true or
+ *   attribution.pr is set
  * - Shows Claude contribution percentage from commit attribution
  * - Shows N-shotted where N is the prompt count (1-shotted, 2-shotted, etc.)
  * - Shows short model name (e.g., claude-opus-4-5)
@@ -320,8 +326,9 @@ export async function getEnhancedPRAttribution(
     return settings.attribution.pr
   }
 
-  // Backward compatibility: deprecated includeCoAuthoredBy setting
-  if (settings.includeCoAuthoredBy === false) {
+  // Backward compatibility: deprecated includeCoAuthoredBy setting.
+  // Off by default — only an explicit true opts in.
+  if (settings.includeCoAuthoredBy !== true) {
     return ''
   }
 

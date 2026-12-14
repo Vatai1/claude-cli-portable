@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+command -v bun >/dev/null || { printf '%s\n' 'Установите Bun и добавьте его в PATH.' >&2; exit 1; }
+command -v rg >/dev/null || { printf '%s\n' 'Установите ripgrep (rg) и добавьте его в PATH.' >&2; exit 1; }
+: "${GLM_ZAI_CODING_PLAN_KEY:?Укажите GLM_ZAI_CODING_PLAN_KEY в окружении}"
+export ANTHROPIC_BASE_URL="${GLM_BASE_URL:-https://api.z.ai/api/anthropic}"
+export ANTHROPIC_AUTH_TOKEN="$GLM_ZAI_CODING_PLAN_KEY"
+export ANTHROPIC_MODEL="${GLM_MODEL:-glm-5.4}"
+export ANTHROPIC_SMALL_FAST_MODEL="${GLM_FAST_MODEL:-glm-5.3-flash}"
+export ANTHROPIC_DEFAULT_OPUS_MODEL="$ANTHROPIC_MODEL"
+export ANTHROPIC_DEFAULT_SONNET_MODEL="$ANTHROPIC_MODEL"
+export ANTHROPIC_DEFAULT_HAIKU_MODEL="$ANTHROPIC_SMALL_FAST_MODEL"
+export CLAUDE_CODE_LOCAL_PROVIDER=zai
+export CLAUDE_CODE_CODEX_MODELS="$(cat "${CODEX_MODELS_FILE:-$HOME/.local/share/claude-cli-portable/models.txt}" 2>/dev/null || true)"
+export USE_BUILTIN_RIPGREP=0 DISABLE_AUTOUPDATER=1 DISABLE_INSTALLATION_CHECKS=1 DISABLE_TELEMETRY=1
+exec bun run "$ROOT/source/claude-oss.tsx" "$@"

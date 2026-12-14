@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export CCP_BIND_ADDRESS=127.0.0.1 CCP_METRICS=false CCP_TRAFFIC_LOG=false
+export CCP_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/claude-cli-portable/mux"
+export XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}/claude-cli-portable"
+mkdir -p "$CCP_CONFIG_DIR" "$XDG_STATE_HOME"
+chmod 700 "$CCP_CONFIG_DIR" "$XDG_STATE_HOME"
+exec "${XDG_DATA_HOME:-$HOME/.local/share}/claude-cli-portable/claude-code-mux" serve --port 18766 --no-monitor

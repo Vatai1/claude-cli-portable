@@ -1,0 +1,44 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": false,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "src/*": [
+        "./*"
+      ],
+      "cc-oss-features": [
+        "./scripts/ccOssFeatures.ts"
+      ],
+      "@ant/*": [
+        "./stubs/@ant/*"
+      ],
+      "color-diff-napi": [
+        "./stubs/color-diff-napi.ts"
+      ],
+      "modifiers-napi": [
+        "./stubs/modifiers-napi.ts"
+      ],
+      "image-processor-napi": [
+        "./stubs/image-processor-napi.ts"
+      ],
+      "url-handler-napi": [
+        "./stubs/url-handler-napi.ts"
+      ],
+      "audio-capture-napi": [
+        "./stubs/audio-capture-napi.ts"
+      ]
+    }
+  },
+  "include": [
+    "."
+  ]
+}

@@ -174,6 +174,8 @@ import exit from './commands/exit/index.js'
 import exportCommand from './commands/export/index.js'
 import model from './commands/model/index.js'
 import connect from './commands/connect/index.js'
+import triggers from './commands/triggers/index.js'
+import automations from './commands/automations/index.js'
 import tag from './commands/tag/index.js'
 import outputStyle from './commands/output-style/index.js'
 import remoteEnv from './commands/remote-env/index.js'
@@ -260,6 +262,7 @@ const COMMANDS = memoize((): Command[] => [
   addDir,
   advisor,
   agents,
+  automations,
   branch,
   btw,
   chrome,
@@ -268,6 +271,7 @@ const COMMANDS = memoize((): Command[] => [
   compact,
   config,
   connect,
+  triggers,
   copy,
   desktop,
   context,

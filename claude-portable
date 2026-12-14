@@ -1,17 +1,96 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+: "${HOME:?Требуется переменная HOME.}"
 command -v bun >/dev/null || { printf '%s\n' 'Установите Bun и добавьте его в PATH.' >&2; exit 1; }
 command -v rg >/dev/null || { printf '%s\n' 'Установите ripgrep (rg) и добавьте его в PATH.' >&2; exit 1; }
-: "${GLM_ZAI_CODING_PLAN_KEY:?Укажите GLM_ZAI_CODING_PLAN_KEY в окружении}"
+command -v curl >/dev/null || { printf '%s\n' 'Требуется curl в PATH.' >&2; exit 1; }
+command -v python3 >/dev/null || { printf '%s\n' 'Требуется python3 в PATH.' >&2; exit 1; }
+
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/claude-cli-portable"
+MUX_BIN="$DATA_DIR/claude-code-mux"
+MODELS_FILE="${CODEX_MODELS_FILE:-$DATA_DIR/models.txt}"
+ENV_FILE="$DATA_DIR/env"
+GATEWAY='http://127.0.0.1:18766'
+
+# --- Ключ GLM: переменная окружения имеет приоритет, затем локальный файл.
+# При запуске ключ не запрашивается. Ввести или заменить его можно командой
+# /connect (клавиша k) внутри CLI — она сохраняет ключ в файл для будущих запусков.
+if [ -z "${GLM_ZAI_CODING_PLAN_KEY:-}" ] && [ -f "$ENV_FILE" ]; then
+  saved="$(sed -n 's/^GLM_ZAI_CODING_PLAN_KEY=//p' "$ENV_FILE" 2>/dev/null | head -n 1 || true)"
+  if [ -n "$saved" ]; then
+    export GLM_ZAI_CODING_PLAN_KEY="$saved"
+  fi
+fi
+if [ -z "${GLM_ZAI_CODING_PLAN_KEY:-}" ]; then
+  printf '%s\n' 'Ключ GLM не задан: GPT работает, GLM-запросы отклоняются до ввода ключа (/connect, клавиша k).' >&2
+fi
+
+# --- Автозапуск mux: шлюз GPT на 127.0.0.1:18766 поднимается в фоне,
+# если он ещё не работает. Прокси наследуется из текущего окружения.
+gateway_ok() {
+  curl -fsS --max-time 2 --noproxy '*' "$GATEWAY/v1/models" >/dev/null 2>&1
+}
+if ! gateway_ok; then
+  if [ -x "$MUX_BIN" ]; then
+    CCP_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/claude-cli-portable/mux"
+    CCP_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/claude-cli-portable"
+    if mkdir -p "$CCP_CONFIG_DIR" "$CCP_STATE_DIR" 2>/dev/null; then
+      chmod 700 "$CCP_CONFIG_DIR" "$CCP_STATE_DIR" 2>/dev/null || true
+      mux_log="$CCP_STATE_DIR/mux.log"
+    else
+      mux_log='/dev/null'
+    fi
+    CCP_BIND_ADDRESS=127.0.0.1 CCP_METRICS=false CCP_TRAFFIC_LOG=false \
+      CCP_CONFIG_DIR="$CCP_CONFIG_DIR" XDG_STATE_HOME="$CCP_STATE_DIR" \
+      nohup env -u GLM_ZAI_CODING_PLAN_KEY "$MUX_BIN" serve --port 18766 --no-monitor \
+      </dev/null >>"$mux_log" 2>&1 &
+    mux_pid=$!
+    mux_ready=''
+    for _ in $(seq 1 20); do
+      curl -fsS --max-time 1 --noproxy '*' "$GATEWAY/v1/models" >/dev/null 2>&1 && { mux_ready=1; break; }
+      kill -0 "$mux_pid" 2>/dev/null || break
+      sleep 0.5
+    done
+    if [ -n "$mux_ready" ]; then
+      printf '%s\n' "Mux запущен в фоне (PID $mux_pid). Останов: pkill claude-code-mux. Лог: $mux_log"
+    else
+      printf '%s\n' "Mux не удалось запустить (порт 18766 занят или ошибка); GPT недоступен. Лог: $mux_log" >&2
+    fi
+  else
+    printf '%s\n' 'Mux не установлен: GPT-модели недоступны. Запустите ./install.sh.' >&2
+  fi
+fi
+
+# --- Каталог GPT-моделей: обновить из шлюза, если он доступен.
+# Файл каталога пишется атомарно; при неудаче записи каталог всё равно
+# действует в рамках запуска.
+if gateway_ok; then
+  codex_ids="$(curl -fsS --max-time 5 --noproxy '*' "$GATEWAY/v1/models?provider=codex" 2>/dev/null | python3 -c 'import json,sys,re; print(" ".join(sorted({i["id"] for i in json.load(sys.stdin)["data"] if re.fullmatch(r"gpt-[a-z0-9.-]+", i["id"])})))' 2>/dev/null || true)"
+  if [ -n "$codex_ids" ]; then
+    models_dir="$(dirname "$MODELS_FILE")"
+    if mkdir -p "$models_dir" 2>/dev/null; then
+      models_tmp="$models_dir/.models-$$"
+      if printf '%s\n' "$codex_ids" | tr ' ' '\n' >"$models_tmp" 2>/dev/null; then
+        mv -f "$models_tmp" "$MODELS_FILE" 2>/dev/null || rm -f "$models_tmp" 2>/dev/null || true
+      else
+        rm -f "$models_tmp" 2>/dev/null || true
+      fi
+    fi
+    export CLAUDE_CODE_CODEX_MODELS="$codex_ids"
+  fi
+fi
+[ -n "${CLAUDE_CODE_CODEX_MODELS:-}" ] || export CLAUDE_CODE_CODEX_MODELS="$(cat "$MODELS_FILE" 2>/dev/null | tr '\n' ' ' || true)"
+
 export ANTHROPIC_BASE_URL="${GLM_BASE_URL:-https://api.z.ai/api/anthropic}"
-export ANTHROPIC_AUTH_TOKEN="$GLM_ZAI_CODING_PLAN_KEY"
+if [ -n "${GLM_ZAI_CODING_PLAN_KEY:-}" ]; then
+  export ANTHROPIC_AUTH_TOKEN="$GLM_ZAI_CODING_PLAN_KEY"
+fi
 export ANTHROPIC_MODEL="${GLM_MODEL:-glm-5.4}"
 export ANTHROPIC_SMALL_FAST_MODEL="${GLM_FAST_MODEL:-glm-5.3-flash}"
 export ANTHROPIC_DEFAULT_OPUS_MODEL="$ANTHROPIC_MODEL"
 export ANTHROPIC_DEFAULT_SONNET_MODEL="$ANTHROPIC_MODEL"
 export ANTHROPIC_DEFAULT_HAIKU_MODEL="$ANTHROPIC_SMALL_FAST_MODEL"
 export CLAUDE_CODE_LOCAL_PROVIDER=zai
-export CLAUDE_CODE_CODEX_MODELS="$(cat "${CODEX_MODELS_FILE:-$HOME/.local/share/claude-cli-portable/models.txt}" 2>/dev/null || true)"
 export USE_BUILTIN_RIPGREP=0 DISABLE_AUTOUPDATER=1 DISABLE_INSTALLATION_CHECKS=1 DISABLE_TELEMETRY=1
 exec bun run "$ROOT/source/claude-oss.tsx" "$@"

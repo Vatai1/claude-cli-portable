@@ -1,0 +1,225 @@
+import * as React from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import { getSessionCronTasks } from '../../bootstrap/state.js'
+import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js'
+import { Box, Text, useInput } from '../../ink.js'
+import type { LocalJSXCommandCall, LocalJSXCommandOnDone } from '../../types/command.js'
+import { isKairosCronEnabled } from '../../tools/ScheduleCronTool/prompt.js'
+import {
+  type CronTask,
+  getCronFilePath,
+  readCronTasks,
+  removeCronTasks,
+} from '../../utils/cronTasks.js'
+import { feature } from 'cc-oss-features'
+import {
+  getFeaturesFilePath,
+  hasFlag,
+  persistFeatures,
+  readPersistedFeatures,
+  toggleFlag,
+  TRIGGERS_FLAG,
+} from './features.js'
+
+type Props = {
+  onDone: LocalJSXCommandOnDone
+}
+
+const PROMPT_PREVIEW_LEN = 48
+// Умолчание из source/scripts/ccOssFeatures.ts: AGENT_TRIGGERS включён.
+const DEFAULT_FEATURES = 'AGENT_TRIGGERS'
+
+function truncate(text: string, max: number): string {
+  const oneLine = text.replace(/\s+/g, ' ').trim()
+  return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine
+}
+
+function schedulerStatus(): string {
+  if (!feature('AGENT_TRIGGERS')) return '— (флаг AGENT_TRIGGERS выключен)'
+  if (isKairosCronEnabled()) return 'активен'
+  return 'выключен (CLAUDE_CODE_DISABLE_CRON или kill-switch tengu_kairos_cron)'
+}
+
+export function Triggers({ onDone }: Props): React.ReactNode {
+  const [tasks, setTasks] = useState<CronTask[]>([])
+  const [sessionTaskCount, setSessionTaskCount] = useState(0)
+  const [persisted, setPersisted] = useState<string | undefined>(undefined)
+  const [selected, setSelected] = useState(0)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [notice, setNotice] = useState<string | undefined>()
+  const [busy, setBusy] = useState(false)
+
+  const envFeatures = process.env.CLAUDE_OSS_FEATURES
+  // Переменная окружения приоритетнее файла. Если её значение совпадает с файлом
+  // features, её почти наверняка экспортировал launcher из этого же файла — тогда
+  // клавиша e работает. Если env задан пользователем и отличается — только сообщаем.
+  const envFromUser =
+    envFeatures !== undefined &&
+    (persisted === undefined || envFeatures !== persisted)
+  const inSession = feature(TRIGGERS_FLAG)
+  const persistedOn =
+    persisted === undefined ? true : hasFlag(persisted, TRIGGERS_FLAG)
+
+  const close = useCallback(() => {
+    onDone('Triggers закрыт', { display: 'system' })
+  }, [onDone])
+
+  useExitOnCtrlCDWithKeybindings(close)
+
+  const refresh = useCallback(async () => {
+    setBusy(true)
+    setNotice(undefined)
+    try {
+      const fileTasks = await readCronTasks()
+      setTasks(fileTasks)
+      setSessionTaskCount(getSessionCronTasks().length)
+      setPersisted(readPersistedFeatures())
+      setSelected(prev => Math.min(prev, Math.max(fileTasks.length - 1, 0)))
+    } finally {
+      setBusy(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const deleteSelected = useCallback(async () => {
+    const task = tasks[selected]
+    if (!task) return
+    setConfirmDelete(false)
+    setBusy(true)
+    try {
+      await removeCronTasks([task.id])
+      setNotice(`Задача ${task.id} удалена`)
+    } catch (error) {
+      setNotice(`Не удалось удалить задачу: ${(error as Error).message}`)
+    } finally {
+      setBusy(false)
+      await refresh()
+    }
+  }, [tasks, selected, refresh])
+
+  const togglePersistence = useCallback(() => {
+    if (envFromUser) {
+      setNotice(
+        `CLAUDE_OSS_FEATURES задан в окружении (${envFeatures || 'пусто'}) — он приоритетнее файла features`,
+      )
+      return
+    }
+    const base = persisted ?? DEFAULT_FEATURES
+    const next = toggleFlag(base, TRIGGERS_FLAG)
+    const error = persistFeatures(next)
+    if (error) {
+      setNotice(`Флаг не сохранён: ${error}`)
+      return
+    }
+    setPersisted(next)
+    let message = hasFlag(next, TRIGGERS_FLAG)
+      ? 'AGENT_TRIGGERS включён для будущих запусков'
+      : 'AGENT_TRIGGERS выключен для будущих запусков'
+    message += ' — применяется со следующего запуска ./claude-portable'
+    if (envFeatures !== undefined && envFeatures !== next) {
+      message += ` · но окружение CLAUDE_OSS_FEATURES=${envFeatures || 'пусто'} приоритетнее`
+    }
+    setNotice(message)
+  }, [envFromUser, envFeatures, persisted])
+
+  useInput((input, key) => {
+    if (confirmDelete) {
+      if (input === 'y') {
+        void deleteSelected()
+      } else if (input === 'n' || key.escape) {
+        setConfirmDelete(false)
+      }
+      return
+    }
+    if (key.escape || input === 'q') {
+      close()
+      return
+    }
+    if (input === 'r') {
+      void refresh()
+      return
+    }
+    if (input === 'e') {
+      togglePersistence()
+      return
+    }
+    if (input === 'd') {
+      if (tasks.length > 0) {
+        setConfirmDelete(true)
+      }
+      return
+    }
+    if (key.upArrow && tasks.length > 0) {
+      setSelected(prev => Math.max(prev - 1, 0))
+      return
+    }
+    if (key.downArrow && tasks.length > 0) {
+      setSelected(prev => Math.min(prev + 1, tasks.length - 1))
+    }
+  })
+
+  return (
+    <Box flexDirection="column" borderStyle="round" paddingX={1}>
+      <Text bold>/triggers — агенты по расписанию и событиям</Text>
+
+      <Box flexDirection="column" marginTop={1}>
+        <Text color={inSession ? 'green' : 'red'}>
+          Подсистема в этой сессии: {inSession ? 'включена' : 'выключена'}
+        </Text>
+        <Text color={persistedOn ? 'green' : 'yellow'}>
+          Постоянно (features-файл):{' '}
+          {persisted === undefined
+            ? 'по умолчанию — включён (файла нет)'
+            : persistedOn
+              ? 'AGENT_TRIGGERS включён'
+              : 'выключен (явно)'}
+        </Text>
+        <Text>Планировщик runtime: {schedulerStatus()}</Text>
+        <Text dimColor>Файл флагов: {getFeaturesFilePath()}</Text>
+        <Text dimColor>Файл задач: {getCronFilePath()}</Text>
+      </Box>
+
+      <Box flexDirection="column" marginTop={1}>
+        <Text bold>
+          Задачи ({tasks.length} в файле{sessionTaskCount > 0 ? `, ${sessionTaskCount} сессионных` : ''}):
+        </Text>
+        {tasks.length === 0 ? (
+          <Text dimColor>
+            Задач нет. Создайте через /loop &lt;интервал&gt; &lt;промпт&gt; или попросите модель —
+            CronCreate доступен, AGENT_TRIGGERS по умолчанию включён. Детали — /automations.
+          </Text>
+        ) : (
+          tasks.map((task, index) => (
+            <Box key={task.id} paddingLeft={1}>
+              <Text color={index === selected ? 'cyan' : undefined}>
+                {index === selected ? '❯ ' : '  '}
+                {task.cron} {task.recurring ? '' : '(разовый)'} ·{' '}
+                {truncate(task.prompt, PROMPT_PREVIEW_LEN)}
+              </Text>
+            </Box>
+          ))
+        )}
+      </Box>
+
+      {confirmDelete && (
+        <Text color="yellow">
+          Удалить выбранную задачу ({tasks[selected]?.id})? y — да, n — нет
+        </Text>
+      )}
+      {notice && <Text color="green">{notice}</Text>}
+
+      <Box marginTop={1}>
+        <Text dimColor>
+          e — вкл/выкл · r — обновить · ↑/↓ — выбор · d — удалить задачу · q — выход
+          {busy ? ' · обновляется…' : ''}
+        </Text>
+      </Box>
+    </Box>
+  )
+}
+
+export const call: LocalJSXCommandCall = onDone =>
+  Promise.resolve(<Triggers onDone={onDone} />)

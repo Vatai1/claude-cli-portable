@@ -26,6 +26,16 @@ if [ -z "${GLM_ZAI_CODING_PLAN_KEY:-}" ]; then
   printf '%s\n' 'Ключ GLM не задан: GPT работает, GLM-запросы отклоняются до ввода ключа (/connect, клавиша k).' >&2
 fi
 
+# --- Фича-флаги OSS: AGENT_TRIGGERS включён по умолчанию (source/scripts/
+# ccOssFeatures.ts). Переменная окружения приоритетнее — в том числе пустая
+# (явное выключение всех флагов). Иначе launcher подставляет файл features,
+# которым управляет команда /triggers внутри CLI (клавиша e).
+FEATURES_FILE="$DATA_DIR/features"
+if [ -z "${CLAUDE_OSS_FEATURES+x}" ] && [ -f "$FEATURES_FILE" ]; then
+  saved_features="$(sed -n 's/^CLAUDE_OSS_FEATURES=//p' "$FEATURES_FILE" 2>/dev/null | head -n 1 || true)"
+  export CLAUDE_OSS_FEATURES="${saved_features:-}"
+fi
+
 # --- Автозапуск mux: шлюз GPT на 127.0.0.1:18766 поднимается в фоне,
 # если он ещё не работает. Прокси наследуется из текущего окружения.
 gateway_ok() {

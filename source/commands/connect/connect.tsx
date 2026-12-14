@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useCallback, useEffect, useState } from 'react'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js'
@@ -32,15 +32,28 @@ function isKeyPersisted(): boolean {
 
 /** Persist the key the same way the launcher reads it: temp file + rename. */
 function persistKey(key: string): string | undefined {
+  let tmp: string | undefined
   try {
     const path = getEnvFilePath()
     mkdirSync(dirname(path), { recursive: true })
-    const tmp = join(dirname(path), `.env-${process.pid}-${Date.now()}`)
+    tmp = join(dirname(path), `.env-${process.pid}-${Date.now()}`)
     writeFileSync(tmp, `${KEY_ENV_PREFIX}${key}\n`, { mode: 0o600, flag: 'wx' })
     renameSync(tmp, path)
     return undefined
   } catch (error) {
-    return (error as Error).message
+    // Не оставляем осиротевший tmp-файл, если rename не прошёл.
+    if (tmp !== undefined) {
+      try {
+        rmSync(tmp, { force: true })
+      } catch {
+        // очистка best-effort
+      }
+    }
+    const message = (error as Error).message
+    if (/EACCES|EPERM/.test(message)) {
+      return `${message} — нет прав: проверьте владельца каталога (CLI запускали под root? см. README)`
+    }
+    return message
   }
 }
 

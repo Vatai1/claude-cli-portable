@@ -7,6 +7,7 @@ import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithK
 import { Box, Text, useInput } from '../../ink.js'
 import type { LocalJSXCommandCall, LocalJSXCommandOnDone } from '../../types/command.js'
 import { CODEX_GATEWAY_URL, getCodexModelIds } from '../../utils/model/codexGateway.js'
+import { isHotkey } from '../../utils/hotkey.js'
 import { getProxyFetchOptions } from '../../utils/proxy.js'
 
 const KEY_ENV_PREFIX = 'GLM_ZAI_CODING_PLAN_KEY='
@@ -353,12 +354,12 @@ export function Connect({ onDone }: Props): React.ReactNode {
         return
       }
       if (busy || key.return || key.ctrl || key.meta || key.tab) return
-      if (input === 'r') void refreshCatalog()
-      else if (input === 't') void runTests()
-      else if (input === 'k') {
+      if (isHotkey(input, 'r')) void refreshCatalog()
+      else if (isHotkey(input, 't')) void runTests()
+      else if (isHotkey(input, 'k')) {
         setKeyDraft('')
         setMode('key-entry')
-      } else if (input === 'q') close()
+      } else if (isHotkey(input, 'q')) close()
     },
     { isActive: true },
   )

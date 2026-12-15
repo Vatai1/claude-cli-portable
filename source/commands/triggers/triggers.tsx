@@ -11,6 +11,7 @@ import {
   readCronTasks,
   removeCronTasks,
 } from '../../utils/cronTasks.js'
+import { isHotkey } from '../../utils/hotkey.js'
 import { cronToHumanRu } from '../../utils/cron.js'
 import { formatTableRow } from '../../utils/tableRow.js'
 import { feature } from 'cc-oss-features'
@@ -130,26 +131,26 @@ export function Triggers({ onDone }: Props): React.ReactNode {
 
   useInput((input, key) => {
     if (confirmDelete) {
-      if (input === 'y') {
+      if (isHotkey(input, 'y')) {
         void deleteSelected()
-      } else if (input === 'n' || key.escape) {
+      } else if (isHotkey(input, 'n') || key.escape) {
         setConfirmDelete(false)
       }
       return
     }
-    if (key.escape || input === 'q') {
+    if (key.escape || isHotkey(input, 'q')) {
       close()
       return
     }
-    if (input === 'r') {
+    if (isHotkey(input, 'r')) {
       void refresh()
       return
     }
-    if (input === 'e') {
+    if (isHotkey(input, 'e')) {
       togglePersistence()
       return
     }
-    if (input === 'd') {
+    if (isHotkey(input, 'd')) {
       if (tasks.length > 0) {
         setConfirmDelete(true)
       }

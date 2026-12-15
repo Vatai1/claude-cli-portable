@@ -34,6 +34,7 @@ import {
   makeTextField,
   type TextFieldState,
 } from './textField.js'
+import { isHotkey } from '../../utils/hotkey.js'
 import { formatTableRow } from '../../utils/tableRow.js'
 
 type Props = {
@@ -451,7 +452,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
         setEditStep('name')
         return
       }
-      if (input === 's') {
+      if (isHotkey(input, 's')) {
         setEditRecurring(r => !r)
         return
       }
@@ -577,7 +578,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
         setCreateStep('name')
         return
       }
-      if (input === 's') {
+      if (isHotkey(input, 's')) {
         setDurable(d => !d)
         return
       }
@@ -589,26 +590,26 @@ export function Automations({ onDone }: Props): React.ReactNode {
     if (mode === 'detail') {
       if (key.escape || key.return) {
         setMode('list')
-      } else if (input === 'e') {
+      } else if (isHotkey(input, 'e')) {
         startEdit()
-      } else if (input === 'q') {
+      } else if (isHotkey(input, 'q')) {
         close()
       }
       return
     }
-    if (key.escape || input === 'q') {
+    if (key.escape || isHotkey(input, 'q')) {
       close()
       return
     }
-    if (input === 'r') {
+    if (isHotkey(input, 'r')) {
       void refresh()
       return
     }
-    if (input === 'c') {
+    if (isHotkey(input, 'c')) {
       startCreate()
       return
     }
-    if (input === 'e') {
+    if (isHotkey(input, 'e')) {
       startEdit()
       return
     }

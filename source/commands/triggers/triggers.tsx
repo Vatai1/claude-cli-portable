@@ -11,6 +11,7 @@ import {
   readCronTasks,
   removeCronTasks,
 } from '../../utils/cronTasks.js'
+import { cronToHumanRu } from '../../utils/cron.js'
 import { formatTableRow } from '../../utils/tableRow.js'
 import { feature } from 'cc-oss-features'
 import {
@@ -29,11 +30,11 @@ type Props = {
 // Умолчание из source/scripts/ccOssFeatures.ts: AGENT_TRIGGERS включён.
 const DEFAULT_FEATURES = 'AGENT_TRIGGERS'
 
-// Колонки таблицы заданий: маркер 2 + 14 + 8 + 30.
+// Колонки таблицы заданий: маркер 2 + 26 + 8 + 24.
 const TASK_COLUMNS = [
-  { header: 'Расписание', width: 14 },
+  { header: 'Расписание', width: 26 },
   { header: 'Тип', width: 8 },
-  { header: 'Задание', width: 30 },
+  { header: 'Задание', width: 24 },
 ] as const
 
 function schedulerStatus(): string {
@@ -203,11 +204,11 @@ export function Triggers({ onDone }: Props): React.ReactNode {
               <Text key={task.id} color={index === selected ? 'cyan' : undefined}>
                 {index === selected ? '❯ ' : '  '}
                 {formatTableRow([
-                  { text: task.cron, width: 14 },
+                  { text: cronToHumanRu(task.cron), width: 26 },
                   { text: task.recurring ? 'повт.' : 'разовая', width: 8 },
                   {
                     text: (task.name?.trim() || task.prompt).replace(/\s+/g, ' ').trim(),
-                    width: 30,
+                    width: 24,
                   },
                 ])}
               </Text>

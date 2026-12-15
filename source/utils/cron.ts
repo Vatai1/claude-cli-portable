@@ -306,3 +306,139 @@ export function cronToHuman(cron: string, opts?: { utc?: boolean }): string {
 
   return cron
 }
+
+// --- cronToHumanRu ---------------------------------------------------------
+
+const DAY_PHRASES_RU = [
+  'каждое воскресенье',
+  'каждый понедельник',
+  'каждый вторник',
+  'каждая среда',
+  'каждый четверг',
+  'каждая пятница',
+  'каждая суббота',
+] as const
+
+const MONTHS_GENITIVE_RU = [
+  'января',
+  'февраля',
+  'марта',
+  'апреля',
+  'мая',
+  'июня',
+  'июля',
+  'августа',
+  'сентября',
+  'октября',
+  'ноября',
+  'декабря',
+] as const
+
+/** Русская плюрализация: одна из трёх форм по правилам языка. */
+function pluralRu(n: number, one: string, few: string, many: string): string {
+  const mod10 = n % 10
+  const mod100 = n % 100
+  if (mod10 === 1 && mod100 !== 11) return one
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return few
+  return many
+}
+
+/** 24-часовое время без ведущего нуля часа: 9:05, 12:30. */
+function formatTimeRu(minute: number, hour: number): string {
+  return `${hour}:${minute.toString().padStart(2, '0')}`
+}
+
+/**
+ * Человекочитаемое расписание на русском: «каждый день в 9:00», «по будням
+ * в 14:30», «каждый понедельник в 8:45», «16 декабря в 9:00». Непонятное
+ * выражение возвращается как есть — сырой cron честнее пустоты.
+ */
+export function cronToHumanRu(cron: string): string {
+  const parts = cron.trim().split(/\s+/)
+  if (parts.length !== 5) return cron
+  const [minute, hour, dayOfMonth, month, dayOfWeek] = parts as [
+    string,
+    string,
+    string,
+    string,
+    string,
+  ]
+
+  const everyMinMatch = minute.match(/^\*\/(\d+)$/)
+  if (
+    everyMinMatch &&
+    hour === '*' &&
+    dayOfMonth === '*' &&
+    month === '*' &&
+    dayOfWeek === '*'
+  ) {
+    const n = parseInt(everyMinMatch[1]!, 10)
+    return n === 1
+      ? 'каждую минуту'
+      : `каждые ${n} ${pluralRu(n, 'минуту', 'минуты', 'минут')}`
+  }
+
+  const everyHourMatch = hour.match(/^\*\/(\d+)$/)
+  if (
+    minute.match(/^\d+$/) &&
+    everyHourMatch &&
+    dayOfMonth === '*' &&
+    month === '*' &&
+    dayOfWeek === '*'
+  ) {
+    const n = parseInt(everyHourMatch[1]!, 10)
+    const m = parseInt(minute, 10)
+    const timePart = m === 0 ? '' : ` в :${m.toString().padStart(2, '0')}`
+    return n === 1
+      ? `каждый час${timePart}`
+      : `каждые ${n} ${pluralRu(n, 'час', 'часа', 'часов')}${timePart}`
+  }
+
+  if (minute.match(/^\d+$/) && hour === '*' && dayOfMonth === '*' && month === '*' && dayOfWeek === '*') {
+    const m = parseInt(minute, 10)
+    return m === 0 ? 'каждый час' : `каждый час в :${m.toString().padStart(2, '0')}`
+  }
+
+  if (!minute.match(/^\d+$/) || !hour.match(/^\d+$/)) return cron
+  const m = parseInt(minute, 10)
+  const h = parseInt(hour, 10)
+  const at = ` в ${formatTimeRu(m, h)}`
+
+  // Закреплённая дата (однократные): M H D Mon *
+  if (
+    dayOfMonth.match(/^\d+$/) &&
+    month.match(/^\d+$/) &&
+    (dayOfWeek === '*' || dayOfWeek === '?')
+  ) {
+    const day = parseInt(dayOfMonth, 10)
+    const mon = parseInt(month, 10)
+    if (day >= 1 && day <= 31 && mon >= 1 && mon <= 12) {
+      return `${day} ${MONTHS_GENITIVE_RU[mon - 1]}${at}`
+    }
+  }
+
+  // Каждый день: M H * * *
+  if (dayOfMonth === '*' && month === '*' && dayOfWeek === '*') {
+    return `каждый день${at}`
+  }
+
+  // День недели: M H * * D (включая алиас 7 = воскресенье)
+  if (dayOfMonth === '*' && month === '*' && dayOfWeek.match(/^[0-7]$/)) {
+    const dayIndex = parseInt(dayOfWeek, 10) % 7
+    return `${DAY_PHRASES_RU[dayIndex]}${at}`
+  }
+
+  // Будни и выходные
+  if (dayOfMonth === '*' && month === '*' && dayOfWeek === '1-5') {
+    return `по будням${at}`
+  }
+  if (
+    dayOfMonth === '*' &&
+    month === '*' &&
+    (dayOfWeek === '0,6' || dayOfWeek === '6,0')
+  ) {
+    return `по выходным${at}`
+  }
+
+  return cron
+}

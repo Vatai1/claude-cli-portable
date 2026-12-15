@@ -28,6 +28,7 @@ import {
   makeTextField,
   type TextFieldState,
 } from './textField.js'
+import { formatTableRow } from '../../utils/tableRow.js'
 
 type Props = {
   onDone: LocalJSXCommandOnDone
@@ -50,7 +51,6 @@ type Plan = {
 }
 
 const CRON_HUMAN_MAX = 28
-const PROMPT_PREVIEW_LEN = 44
 const NAME_MAX = 80
 // Совпадает с лимитом CronCreateTool (tools/ScheduleCronTool/CronCreateTool.ts).
 const MAX_JOBS = 50
@@ -81,6 +81,30 @@ function scheduleLabel(cron: string): string {
 function taskName(task: CronTask | SessionCronTask): string | undefined {
   const name = task.name?.trim()
   return name !== '' && name !== undefined ? name : undefined
+}
+
+/** Однострочный текст для ячейки таблицы. */
+function collapse(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+// Колонки таблицы заданий (80-колоночный терминал): маркер 2 + 26 + 28 + 14.
+const TASK_COLUMNS = [
+  { header: 'Задание', width: 26 },
+  { header: 'Расписание', width: 28 },
+  { header: 'Тип', width: 14 },
+] as const
+
+function taskRowCells(row: Row): Array<{ text: string; width: number }> {
+  return TASK_COLUMNS.map((column, index) => ({
+    width: column.width,
+    text:
+      index === 0
+        ? collapse(taskName(row.task) ?? row.task.prompt)
+        : index === 1
+          ? collapse(scheduleLabel(row.task.cron))
+          : typeLabel(row),
+  }))
 }
 
 function typeLabel(row: Row): string {
@@ -802,16 +826,18 @@ export function Automations({ onDone }: Props): React.ReactNode {
             или попросите модель (CronCreate). Настройки — /triggers.
           </Text>
         ) : (
-          rows.map((row, index) => (
-            <Box key={row.task.id} paddingLeft={1}>
-              <Text color={index === selected ? 'cyan' : undefined}>
+          <Box flexDirection="column">
+            <Text dimColor>
+              {'  '}
+              {formatTableRow(TASK_COLUMNS.map(c => ({ text: c.header, width: c.width })))}
+            </Text>
+            {rows.map((row, index) => (
+              <Text key={row.task.id} color={index === selected ? 'cyan' : undefined}>
                 {index === selected ? '❯ ' : '  '}
-                {taskName(row.task)
-                  ? `${truncate(taskName(row.task)!, 40)} · ${scheduleLabel(row.task.cron)} · ${typeLabel(row)}`
-                  : `${scheduleLabel(row.task.cron)} · ${typeLabel(row)} · ${truncate(row.task.prompt, PROMPT_PREVIEW_LEN)}`}
+                {formatTableRow(taskRowCells(row))}
               </Text>
-            </Box>
-          ))
+            ))}
+          </Box>
         )}
       </Box>
       {notice && <Text color="green">{notice}</Text>}

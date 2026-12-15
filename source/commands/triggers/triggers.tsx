@@ -11,6 +11,7 @@ import {
   readCronTasks,
   removeCronTasks,
 } from '../../utils/cronTasks.js'
+import { formatTableRow } from '../../utils/tableRow.js'
 import { feature } from 'cc-oss-features'
 import {
   getFeaturesFilePath,
@@ -25,14 +26,15 @@ type Props = {
   onDone: LocalJSXCommandOnDone
 }
 
-const PROMPT_PREVIEW_LEN = 48
 // Умолчание из source/scripts/ccOssFeatures.ts: AGENT_TRIGGERS включён.
 const DEFAULT_FEATURES = 'AGENT_TRIGGERS'
 
-function truncate(text: string, max: number): string {
-  const oneLine = text.replace(/\s+/g, ' ').trim()
-  return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine
-}
+// Колонки таблицы заданий: маркер 2 + 14 + 8 + 30.
+const TASK_COLUMNS = [
+  { header: 'Расписание', width: 14 },
+  { header: 'Тип', width: 8 },
+  { header: 'Задание', width: 30 },
+] as const
 
 function schedulerStatus(): string {
   if (!feature('AGENT_TRIGGERS')) return '— (флаг AGENT_TRIGGERS выключен)'
@@ -192,17 +194,25 @@ export function Triggers({ onDone }: Props): React.ReactNode {
             CronCreate доступен, AGENT_TRIGGERS по умолчанию включён. Детали — /automations.
           </Text>
         ) : (
-          tasks.map((task, index) => (
-            <Box key={task.id} paddingLeft={1}>
-              <Text color={index === selected ? 'cyan' : undefined}>
+          <Box flexDirection="column">
+            <Text dimColor>
+              {'  '}
+              {formatTableRow(TASK_COLUMNS.map(c => ({ text: c.header, width: c.width })))}
+            </Text>
+            {tasks.map((task, index) => (
+              <Text key={task.id} color={index === selected ? 'cyan' : undefined}>
                 {index === selected ? '❯ ' : '  '}
-                {task.cron} {task.recurring ? '' : '(разовый)'} ·{' '}
-                {task.name?.trim()
-                  ? truncate(task.name, PROMPT_PREVIEW_LEN)
-                  : truncate(task.prompt, PROMPT_PREVIEW_LEN)}
+                {formatTableRow([
+                  { text: task.cron, width: 14 },
+                  { text: task.recurring ? 'повт.' : 'разовая', width: 8 },
+                  {
+                    text: (task.name?.trim() || task.prompt).replace(/\s+/g, ' ').trim(),
+                    width: 30,
+                  },
+                ])}
               </Text>
-            </Box>
-          ))
+            ))}
+          </Box>
         )}
       </Box>
 

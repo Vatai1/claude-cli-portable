@@ -213,7 +213,7 @@ export function Triggers({ onDone }: Props): React.ReactNode {
 
       <Box marginTop={1}>
         <Text dimColor>
-          e — вкл/выкл · r — обновить · ↑/↓ — выбор · d — удалить задачу · q — выход
+          e — вкл/выкл · r — обновить · ↑/↓ — выбор · d — удалить · изменение — /automations · q — выход
           {busy ? ' · обновляется…' : ''}
         </Text>
       </Box>

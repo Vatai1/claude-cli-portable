@@ -248,6 +248,58 @@ export async function removeCronTasks(
 }
 
 /**
+ * Patch a file-backed task by id: any of cron / prompt / recurring, keeping
+ * the rest of the record intact. Read-modify-write like removeCronTasks.
+ *
+ * The cron string is validated HERE, not just in the tool/UI layer:
+ * readCronTasks() silently drops tasks with invalid cron strings, so an
+ * unvalidated write would make the task vanish on the next read.
+ *
+ * When the cron expression CHANGES, the schedule anchor is reset
+ * (createdAt = now, lastFiredAt dropped): an edited schedule should fire at
+ * its next fresh occurrence, not catch-up-fire for windows that elapsed
+ * under the old cron. Prompt-only and recurring-only edits keep the anchor
+ * so the pending schedule is untouched.
+ *
+ * Returns false when no task with the id exists (another session raced us).
+ * Throws on an invalid cron. Session-only tasks are never touched — they
+ * live in the in-memory store, not in the file.
+ */
+export async function updateCronTask(
+  id: string,
+  patch: { cron?: string; prompt?: string; recurring?: boolean },
+  dir?: string,
+): Promise<boolean> {
+  const normalizedCron =
+    patch.cron === undefined
+      ? undefined
+      : patch.cron.trim().replace(/\s+/g, ' ')
+  if (normalizedCron !== undefined && !parseCronExpression(normalizedCron)) {
+    throw new Error(
+      `Invalid cron expression '${normalizedCron}'. Expected 5 fields: M H DoM Mon DoW.`,
+    )
+  }
+  const tasks = await readCronTasks(dir)
+  const task = tasks.find(t => t.id === id)
+  if (!task) return false
+  const cronChanged =
+    normalizedCron !== undefined && normalizedCron !== task.cron
+  if (normalizedCron !== undefined) task.cron = normalizedCron
+  if (patch.prompt !== undefined) task.prompt = patch.prompt
+  if (patch.recurring !== undefined) {
+    // Canonical on-disk shape: recurring is present only when true.
+    if (patch.recurring) task.recurring = true
+    else delete task.recurring
+  }
+  if (cronChanged) {
+    task.createdAt = Date.now()
+    delete task.lastFiredAt
+  }
+  await writeCronTasks(tasks, dir)
+  return true
+}
+
+/**
  * Stamp `lastFiredAt` on the given recurring tasks and write back. Batched
  * so N fires in one scheduler tick = one read-modify-write, not N. Only
  * touches file-backed tasks — session tasks die with the process, no point

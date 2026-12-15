@@ -19,6 +19,7 @@ import {
   listAllCronTasks,
   nextCronRunMs,
   readCronTasks,
+  updateCronTask,
 } from '../../utils/cronTasks.js'
 import { SCHEDULE_KINDS, type ScheduleKind, scheduleToCron } from './scheduleInput.js'
 
@@ -31,9 +32,11 @@ type Row = {
   task: CronTask | SessionCronTask
 }
 
-type Mode = 'list' | 'detail' | 'create'
+type Mode = 'list' | 'detail' | 'create' | 'edit'
 
 type CreateStep = 'type' | 'schedule' | 'prompt' | 'confirm'
+
+type EditStep = 'schedule' | 'prompt' | 'confirm'
 
 type Plan = {
   cron: string
@@ -101,6 +104,11 @@ function applyTextFieldKey(
     setDraft(d => d.slice(0, -1))
     return 'done'
   }
+  /** Ctrl+U — очистить поле: при редактировании префилл нужно уметь стирать. */
+  if (key.ctrl && (input === 'u' || input === 'U')) {
+    setDraft('')
+    return 'done'
+  }
   if (key.ctrl || key.meta || key.tab) return 'idle'
   if (input) {
     // Вставка может прийти одним событием, возможно с переводом строки —
@@ -133,6 +141,13 @@ export function Automations({ onDone }: Props): React.ReactNode {
   const [plan, setPlan] = useState<Plan | undefined>(undefined)
   const [durable, setDurable] = useState(true)
   const [createError, setCreateError] = useState<string | undefined>()
+  const [editStep, setEditStep] = useState<EditStep>('schedule')
+  const [editId, setEditId] = useState<string | undefined>(undefined)
+  const [editCronDraft, setEditCronDraft] = useState('')
+  const [editPromptDraft, setEditPromptDraft] = useState('')
+  const [editRecurring, setEditRecurring] = useState(true)
+  const [editOriginalCron, setEditOriginalCron] = useState('')
+  const [editError, setEditError] = useState<string | undefined>()
 
   const close = useCallback(() => {
     onDone('Automations закрыт', { display: 'system' })
@@ -212,7 +227,148 @@ export function Automations({ onDone }: Props): React.ReactNode {
     }
   }, [plan, durable, promptDraft, refresh])
 
+  const startEdit = useCallback(() => {
+    const row = rows[selected]
+    if (!row) return
+    if (row.kind === 'session') {
+      setNotice(
+        'Сессионные задания не изменяются — они исчезнут при выходе; пересоздайте через c',
+      )
+      return
+    }
+    setEditId(row.task.id)
+    setEditCronDraft(row.task.cron)
+    setEditPromptDraft(row.task.prompt)
+    setEditRecurring(Boolean(row.task.recurring))
+    setEditOriginalCron(row.task.cron)
+    setEditStep('schedule')
+    setEditError(undefined)
+    setNotice(undefined)
+    setMode('edit')
+  }, [rows, selected])
+
+  const saveEdit = useCallback(async () => {
+    if (!editId) return
+    setBusy(true)
+    setEditError(undefined)
+    try {
+      const cron = editCronDraft.trim().replace(/\s+/g, ' ')
+      const prompt = editPromptDraft.trim()
+      if (!parseCronExpression(cron)) {
+        setEditError('Не похоже на cron из 5 полей: M H DoM Mon DoW')
+        return
+      }
+      if (nextCronRunMs(cron, Date.now()) === null) {
+        setEditError('Расписание не срабатывает в ближайший год — проверьте значение')
+        return
+      }
+      if (!prompt) {
+        setEditError('Промпт не может быть пустым')
+        return
+      }
+      const updated = await updateCronTask(editId, {
+        cron,
+        prompt,
+        recurring: editRecurring,
+      })
+      if (!updated) {
+        setEditError('Задание не найдено — возможно, удалено в другой сессии')
+        return
+      }
+      const next = await refresh()
+      const index = next.findIndex(r => r.task.id === editId)
+      if (index >= 0) setSelected(index)
+      setMode('list')
+      setNotice(
+        `Задание ${editId} изменено` +
+          (cron !== editOriginalCron
+            ? ' · якорь расписания сброшен — сработает в ближайшее новое время'
+            : ''),
+      )
+    } catch (error) {
+      setEditError(`Не удалось изменить задание: ${(error as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }, [
+    editId,
+    editCronDraft,
+    editPromptDraft,
+    editRecurring,
+    editOriginalCron,
+    refresh,
+  ])
+
   useInput((input, key) => {
+    if (mode === 'edit') {
+      if (editStep === 'schedule') {
+        const result = applyTextFieldKey(
+          input,
+          key,
+          editCronDraft,
+          setEditCronDraft,
+          value => {
+            const cron = value.trim().replace(/\s+/g, ' ')
+            if (!parseCronExpression(cron)) {
+              setEditError('Не похоже на cron из 5 полей: M H DoM Mon DoW')
+              return
+            }
+            if (nextCronRunMs(cron, Date.now()) === null) {
+              setEditError(
+                'Расписание не срабатывает в ближайший год — проверьте значение',
+              )
+              return
+            }
+            // Persist the submitted value: paste-with-Enter calls submit()
+            // without a separate setDraft, and saveEdit re-reads the draft.
+            setEditCronDraft(cron)
+            setEditError(undefined)
+            setEditStep('prompt')
+          },
+        )
+        if (result === 'cancel') {
+          setMode('list')
+          setEditError(undefined)
+        }
+        return
+      }
+      if (editStep === 'prompt') {
+        const result = applyTextFieldKey(
+          input,
+          key,
+          editPromptDraft,
+          setEditPromptDraft,
+          value => {
+            const trimmed = value.trim()
+            if (!trimmed) {
+              setEditError('Промпт не может быть пустым')
+              return
+            }
+            setEditPromptDraft(trimmed)
+            setEditError(undefined)
+            setEditStep('confirm')
+          },
+        )
+        if (result === 'cancel') {
+          setEditStep('schedule')
+          setEditError(undefined)
+        }
+        return
+      }
+      // editStep === 'confirm'
+      if (key.escape) {
+        setEditStep('prompt')
+        return
+      }
+      if (input === 's') {
+        setEditRecurring(r => !r)
+        return
+      }
+      if (key.return) {
+        void saveEdit()
+      }
+      return
+    }
     if (mode === 'create') {
       if (createStep === 'type') {
         if (key.escape) {
@@ -298,6 +454,8 @@ export function Automations({ onDone }: Props): React.ReactNode {
     if (mode === 'detail') {
       if (key.escape || key.return) {
         setMode('list')
+      } else if (input === 'e') {
+        startEdit()
       } else if (input === 'q') {
         close()
       }
@@ -313,6 +471,10 @@ export function Automations({ onDone }: Props): React.ReactNode {
     }
     if (input === 'c') {
       startCreate()
+      return
+    }
+    if (input === 'e') {
+      startEdit()
       return
     }
     if (key.return && rows.length > 0) {
@@ -437,6 +599,85 @@ export function Automations({ onDone }: Props): React.ReactNode {
     )
   }
 
+  if (mode === 'edit') {
+    if (editStep === 'schedule') {
+      const draftCron = editCronDraft.trim().replace(/\s+/g, ' ')
+      const draftFields = parseCronExpression(draftCron)
+      return (
+        <Box flexDirection="column" borderStyle="round" paddingX={1}>
+          <Text bold>/automations — изменение задания {editId} · расписание</Text>
+          <Box marginTop={1}>
+            <Text dimColor>Текущее: {scheduleLabel(editOriginalCron)}</Text>
+          </Box>
+          <Box>
+            <Text>Новое: {editCronDraft}</Text>
+          </Box>
+          <Box>
+            <Text dimColor>5 полей cron M H DoM Mon DoW — например 30 12 * * *</Text>
+          </Box>
+          {draftFields && (
+            <Box>
+              <Text dimColor>→ {scheduleLabel(draftCron)}</Text>
+            </Box>
+          )}
+          {editError && <Text color="red">{editError}</Text>}
+          <Box marginTop={1}>
+            <Text dimColor>Enter — далее · Esc — к списку · Ctrl+U — очистить</Text>
+          </Box>
+        </Box>
+      )
+    }
+    if (editStep === 'prompt') {
+      return (
+        <Box flexDirection="column" borderStyle="round" paddingX={1}>
+          <Text bold>/automations — изменение задания {editId} · промпт</Text>
+          <Box marginTop={1}>
+            <Text>Промпт: {editPromptDraft}</Text>
+          </Box>
+          <Box>
+            <Text dimColor>
+              Что делать при каждом срабатывании — получатель не увидит этот диалог.
+            </Text>
+          </Box>
+          {editError && <Text color="red">{editError}</Text>}
+          <Box marginTop={1}>
+            <Text dimColor>Enter — далее · Esc — назад · Ctrl+U — очистить</Text>
+          </Box>
+        </Box>
+      )
+    }
+    // editStep === 'confirm'
+    const newCron = editCronDraft.trim().replace(/\s+/g, ' ')
+    const newFields = parseCronExpression(newCron)
+    const next = newFields ? computeNextCronRun(newFields, new Date()) : null
+    const cronChanged = newCron !== editOriginalCron
+    return (
+      <Box flexDirection="column" borderStyle="round" paddingX={1}>
+        <Text bold>/automations — изменение задания {editId} · проверка</Text>
+        <Box flexDirection="column" marginTop={1}>
+          <Text>
+            Расписание: {cronChanged ? `${editOriginalCron} → ${scheduleLabel(newCron)}` : scheduleLabel(newCron)}
+          </Text>
+          <Text>Тип: {editRecurring ? 'повторяющаяся' : 'однократная'}</Text>
+          <Text>Следующее срабатывание: {next ? formatTime(next.getTime()) : '—'}</Text>
+          {cronChanged && (
+            <Text dimColor>Якорь расписания сброшен — сработает в ближайшее новое время</Text>
+          )}
+        </Box>
+        <Box flexDirection="column" marginTop={1}>
+          <Text bold>Промпт:</Text>
+          <Text>{editPromptDraft}</Text>
+        </Box>
+        {editError && <Text color="red">{editError}</Text>}
+        <Box marginTop={1}>
+          <Text dimColor>
+            Enter — сохранить · s — повтор/однократно · Esc — назад · срабатывает только в работающем CLI
+          </Text>
+        </Box>
+      </Box>
+    )
+  }
+
   if (mode === 'detail' && current) {
     const task = current.task
     const next = nextFireAt(task)
@@ -466,7 +707,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
         </Box>
         <Box marginTop={1}>
           <Text dimColor>
-            Esc — к списку · q — выход · время примерное: джиттер планировщика, стреляет только в работающем CLI
+            Esc — к списку · e — изменить · q — выход · время примерное: джиттер планировщика, стреляет только в работающем CLI
           </Text>
         </Box>
       </Box>
@@ -500,7 +741,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
       {notice && <Text color="green">{notice}</Text>}
       <Box marginTop={1}>
         <Text dimColor>
-          ↑/↓ — выбор · Enter — детали · c — создать · r — обновить · q — выход
+          ↑/↓ — выбор · Enter — детали · e — изменить · c — создать · r — обновить · q — выход
           {busy ? ' · обновляется…' : ''}
         </Text>
       </Box>

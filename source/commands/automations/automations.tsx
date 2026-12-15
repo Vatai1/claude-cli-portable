@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { useCallback, useEffect, useState } from 'react'
 import {
+  getProjectRoot,
   getSessionCronTasks,
   setScheduledTasksEnabled,
   type SessionCronTask,
@@ -12,7 +13,7 @@ import {
   isDurableCronEnabled,
   isKairosCronEnabled,
 } from '../../tools/ScheduleCronTool/prompt.js'
-import { computeNextCronRun, cronToHuman, parseCronExpression } from '../../utils/cron.js'
+import { computeNextCronRun, cronToHumanRu, parseCronExpression } from '../../utils/cron.js'
 import {
   addCronTask,
   type CronTask,
@@ -22,6 +23,11 @@ import {
   updateCronTask,
 } from '../../utils/cronTasks.js'
 import { SCHEDULE_KINDS, type ScheduleKind, scheduleToCron } from './scheduleInput.js'
+import {
+  currentSlashWord,
+  completeSlashWord,
+  matchCommands,
+} from './commandHint.js'
 import {
   applyTextFieldKey,
   EMPTY_TEXT_FIELD,
@@ -50,7 +56,6 @@ type Plan = {
   recurring: boolean
 }
 
-const CRON_HUMAN_MAX = 28
 const NAME_MAX = 80
 // Совпадает с лимитом CronCreateTool (tools/ScheduleCronTool/CronCreateTool.ts).
 const MAX_JOBS = 50
@@ -73,8 +78,8 @@ function nextFireAt(task: CronTask | SessionCronTask): Date | null {
 }
 
 function scheduleLabel(cron: string): string {
-  const human = cronToHuman(cron)
-  return human ? `${cron} (${truncate(human, CRON_HUMAN_MAX)})` : cron
+  // Только человекочитаемое описание; сырой cron остаётся вводом в мастере.
+  return cronToHumanRu(cron)
 }
 
 /** Имя задания, если задано: показывается в списках вместо обрезка промпта. */
@@ -157,6 +162,26 @@ export function Automations({ onDone }: Props): React.ReactNode {
   const [editRecurring, setEditRecurring] = useState(true)
   const [editOriginalCron, setEditOriginalCron] = useState('')
   const [editError, setEditError] = useState<string | undefined>()
+  const [commandNames, setCommandNames] = useState<string[]>([])
+  const [hintIndex, setHintIndex] = useState(0)
+
+  // Имена команд для подсказки в промпте («/…»). Динамический импорт —
+  // commands.ts уже загружен (он загрузил эту команду), цикл исключён.
+  useEffect(() => {
+    void (async () => {
+      try {
+        const { getCommands } = await import('../../commands.js')
+        const commands = await getCommands(getProjectRoot())
+        setCommandNames(
+          commands
+            .filter(cmd => !cmd.isHidden && cmd.name.length > 0)
+            .map(cmd => cmd.name),
+        )
+      } catch {
+        // подсказка необязательна — молча живём без неё
+      }
+    })()
+  }, [])
 
   const close = useCallback(() => {
     onDone('Automations закрыт', { display: 'system' })
@@ -356,6 +381,25 @@ export function Automations({ onDone }: Props): React.ReactNode {
         return
       }
       if (editStep === 'prompt') {
+        // Подсказка команд «/…»: ↑/↓ — выбор, Tab — дополнить.
+        const token = currentSlashWord(editPromptField.value, editPromptField.cursor)
+        const matches = token ? matchCommands(token, commandNames) : []
+        if (matches.length > 0 && key.upArrow) {
+          setHintIndex(i => (i - 1 + matches.length) % matches.length)
+          return
+        }
+        if (matches.length > 0 && key.downArrow) {
+          setHintIndex(i => (i + 1) % matches.length)
+          return
+        }
+        if (matches.length > 0 && key.tab) {
+          const command = matches[Math.min(hintIndex, matches.length - 1)]
+          setEditPromptField(
+            completeSlashWord(editPromptField.value, editPromptField.cursor, command),
+          )
+          setHintIndex(0)
+          return
+        }
         const result = applyTextFieldKey(editPromptField, input, key)
         if (result.kind === 'cancel') {
           setEditStep('schedule')
@@ -364,6 +408,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
         }
         if (result.kind === 'edit') {
           setEditPromptField(result.state)
+          setHintIndex(0)
           return
         }
         if (result.kind === 'submit') {
@@ -462,6 +507,25 @@ export function Automations({ onDone }: Props): React.ReactNode {
         return
       }
       if (createStep === 'prompt') {
+        // Подсказка команд «/…»: ↑/↓ — выбор, Tab — дополнить.
+        const token = currentSlashWord(promptField.value, promptField.cursor)
+        const matches = token ? matchCommands(token, commandNames) : []
+        if (matches.length > 0 && key.upArrow) {
+          setHintIndex(i => (i - 1 + matches.length) % matches.length)
+          return
+        }
+        if (matches.length > 0 && key.downArrow) {
+          setHintIndex(i => (i + 1) % matches.length)
+          return
+        }
+        if (matches.length > 0 && key.tab) {
+          const command = matches[Math.min(hintIndex, matches.length - 1)]
+          setPromptField(
+            completeSlashWord(promptField.value, promptField.cursor, command),
+          )
+          setHintIndex(0)
+          return
+        }
         const result = applyTextFieldKey(promptField, input, key)
         if (result.kind === 'cancel') {
           setCreateStep('schedule')
@@ -470,6 +534,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
         }
         if (result.kind === 'edit') {
           setPromptField(result.state)
+          setHintIndex(0)
           return
         }
         if (result.kind === 'submit') {
@@ -603,9 +668,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
           </Box>
           {live.cron && (
             <Box>
-              <Text dimColor>
-                → {live.cron} ({truncate(cronToHuman(live.cron), CRON_HUMAN_MAX)})
-              </Text>
+              <Text dimColor>→ {cronToHumanRu(live.cron)}</Text>
             </Box>
           )}
           {createError && <Text color="red">{createError}</Text>}
@@ -616,6 +679,10 @@ export function Automations({ onDone }: Props): React.ReactNode {
       )
     }
     if (createStep === 'prompt') {
+      const token = currentSlashWord(promptField.value, promptField.cursor)
+      const matches = token ? matchCommands(token, commandNames) : []
+      const activeHint =
+        matches.length > 0 ? Math.min(hintIndex, matches.length - 1) : -1
       return (
         <Box flexDirection="column" borderStyle="round" paddingX={1}>
           <Text bold>/automations — новое задание · промпт</Text>
@@ -625,6 +692,17 @@ export function Automations({ onDone }: Props): React.ReactNode {
               Что делать при каждом срабатывании — получатель не увидит этот диалог.
             </Text>
           </Box>
+          {matches.length > 0 && (
+            <Box>
+              <Text dimColor>
+                Команды:{' '}
+                {matches
+                  .map((name, i) => (i === activeHint ? `❯/${name}` : `/${name}`))
+                  .join('  ')}
+                {'  '}· Tab — дополнить · ↑/↓ — выбор
+              </Text>
+            </Box>
+          )}
           {createError && <Text color="red">{createError}</Text>}
           <Box marginTop={1}>
             <Text dimColor>Enter — далее · Esc — назад · ←/→/Home/End · Ctrl+U — очистить</Text>
@@ -710,6 +788,10 @@ export function Automations({ onDone }: Props): React.ReactNode {
       )
     }
     if (editStep === 'prompt') {
+      const token = currentSlashWord(editPromptField.value, editPromptField.cursor)
+      const matches = token ? matchCommands(token, commandNames) : []
+      const activeHint =
+        matches.length > 0 ? Math.min(hintIndex, matches.length - 1) : -1
       return (
         <Box flexDirection="column" borderStyle="round" paddingX={1}>
           <Text bold>/automations — изменение задания {editId} · промпт</Text>
@@ -719,6 +801,17 @@ export function Automations({ onDone }: Props): React.ReactNode {
               Что делать при каждом срабатывании — получатель не увидит этот диалог.
             </Text>
           </Box>
+          {matches.length > 0 && (
+            <Box>
+              <Text dimColor>
+                Команды:{' '}
+                {matches
+                  .map((name, i) => (i === activeHint ? `❯/${name}` : `/${name}`))
+                  .join('  ')}
+                {'  '}· Tab — дополнить · ↑/↓ — выбор
+              </Text>
+            </Box>
+          )}
           {editError && <Text color="red">{editError}</Text>}
           <Box marginTop={1}>
             <Text dimColor>Enter — далее · Esc — назад · ←/→/Home/End · Ctrl+U — очистить</Text>

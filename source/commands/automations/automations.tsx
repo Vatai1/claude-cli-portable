@@ -20,6 +20,7 @@ import {
   listAllCronTasks,
   nextCronRunMs,
   readCronTasks,
+  removeCronTasks,
   updateCronTask,
 } from '../../utils/cronTasks.js'
 import { SCHEDULE_KINDS, type ScheduleKind, scheduleToCron } from './scheduleInput.js'
@@ -165,6 +166,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
   const [editError, setEditError] = useState<string | undefined>()
   const [commandNames, setCommandNames] = useState<string[]>([])
   const [hintIndex, setHintIndex] = useState(0)
+  const [confirmDelete, setConfirmDelete] = useState(false)
 
   // Имена команд для подсказки в промпте («/…»). Динамический импорт —
   // commands.ts уже загружен (он загрузил эту команду), цикл исключён.
@@ -233,7 +235,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
       const all = await listAllCronTasks()
       if (all.length >= MAX_JOBS) {
         setCreateError(
-          `Слишком много заданий (максимум ${MAX_JOBS}) — удалите лишние в /triggers (клавиша d)`,
+          `Слишком много заданий (максимум ${MAX_JOBS}) — удалите лишние: клавиша d в списке`,
         )
         return
       }
@@ -349,6 +351,25 @@ export function Automations({ onDone }: Props): React.ReactNode {
     editOriginalCron,
     refresh,
   ])
+
+  const deleteSelected = useCallback(async () => {
+    const row = rows[selected]
+    if (!row) return
+    setConfirmDelete(false)
+    setBusy(true)
+    try {
+      // removeCronTasks с dir undefined выметает и сессионные задачи —
+      // удалять можно любые, не только файловые.
+      await removeCronTasks([row.task.id])
+      setMode('list')
+      setNotice(`Задание ${row.task.id} удалено`)
+    } catch (error) {
+      setNotice(`Не удалось удалить задание: ${(error as Error).message}`)
+    } finally {
+      setBusy(false)
+      await refresh()
+    }
+  }, [rows, selected, refresh])
 
   useInput((input, key) => {
     if (mode === 'edit') {
@@ -588,12 +609,30 @@ export function Automations({ onDone }: Props): React.ReactNode {
       return
     }
     if (mode === 'detail') {
+      if (confirmDelete) {
+        if (isHotkey(input, 'y')) {
+          void deleteSelected()
+        } else if (isHotkey(input, 'n') || key.escape) {
+          setConfirmDelete(false)
+        }
+        return
+      }
       if (key.escape || key.return) {
         setMode('list')
       } else if (isHotkey(input, 'e')) {
         startEdit()
+      } else if (isHotkey(input, 'd')) {
+        setConfirmDelete(true)
       } else if (isHotkey(input, 'q')) {
         close()
+      }
+      return
+    }
+    if (confirmDelete) {
+      if (isHotkey(input, 'y')) {
+        void deleteSelected()
+      } else if (isHotkey(input, 'n') || key.escape) {
+        setConfirmDelete(false)
       }
       return
     }
@@ -611,6 +650,10 @@ export function Automations({ onDone }: Props): React.ReactNode {
     }
     if (isHotkey(input, 'e')) {
       startEdit()
+      return
+    }
+    if (isHotkey(input, 'd')) {
+      if (rows.length > 0) setConfirmDelete(true)
       return
     }
     if (key.return && rows.length > 0) {
@@ -898,9 +941,14 @@ export function Automations({ onDone }: Props): React.ReactNode {
           <Text bold>Промпт:</Text>
           <Text>{task.prompt}</Text>
         </Box>
+        {confirmDelete && (
+          <Text color="yellow">
+            Удалить это задание ({task.id})? y — да, n — нет
+          </Text>
+        )}
         <Box marginTop={1}>
           <Text dimColor>
-            Esc — к списку · e — изменить · q — выход · время примерное: джиттер планировщика, стреляет только в работающем CLI
+            Esc — к списку · e — изменить · d — удалить · q — выход · время примерное: джиттер планировщика, стреляет только в работающем CLI
           </Text>
         </Box>
       </Box>
@@ -934,10 +982,15 @@ export function Automations({ onDone }: Props): React.ReactNode {
           </Box>
         )}
       </Box>
+      {confirmDelete && (
+        <Text color="yellow">
+          Удалить выбранное задание ({rows[selected]?.task.id})? y — да, n — нет
+        </Text>
+      )}
       {notice && <Text color="green">{notice}</Text>}
       <Box marginTop={1}>
         <Text dimColor>
-          ↑/↓ — выбор · Enter — детали · e — изменить · c — создать · r — обновить · q — выход
+          ↑/↓ — выбор · Enter — детали · e — изменить · d — удалить · c — создать · r — обновить · q — выход
           {busy ? ' · обновляется…' : ''}
         </Text>
       </Box>

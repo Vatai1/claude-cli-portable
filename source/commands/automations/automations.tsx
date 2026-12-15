@@ -34,9 +34,9 @@ type Row = {
 
 type Mode = 'list' | 'detail' | 'create' | 'edit'
 
-type CreateStep = 'type' | 'schedule' | 'prompt' | 'confirm'
+type CreateStep = 'type' | 'schedule' | 'prompt' | 'name' | 'confirm'
 
-type EditStep = 'schedule' | 'prompt' | 'confirm'
+type EditStep = 'schedule' | 'prompt' | 'name' | 'confirm'
 
 type Plan = {
   cron: string
@@ -45,6 +45,7 @@ type Plan = {
 
 const CRON_HUMAN_MAX = 28
 const PROMPT_PREVIEW_LEN = 44
+const NAME_MAX = 80
 // Совпадает с лимитом CronCreateTool (tools/ScheduleCronTool/CronCreateTool.ts).
 const MAX_JOBS = 50
 
@@ -78,6 +79,12 @@ function nextFireAt(task: CronTask | SessionCronTask): Date | null {
 function scheduleLabel(cron: string): string {
   const human = cronToHuman(cron)
   return human ? `${cron} (${truncate(human, CRON_HUMAN_MAX)})` : cron
+}
+
+/** Имя задания, если задано: показывается в списках вместо обрезка промпта. */
+function taskName(task: CronTask | SessionCronTask): string | undefined {
+  const name = task.name?.trim()
+  return name !== '' && name !== undefined ? name : undefined
 }
 
 function typeLabel(row: Row): string {
@@ -138,6 +145,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
   const [scheduleKind, setScheduleKind] = useState<ScheduleKind>('interval')
   const [scheduleDraft, setScheduleDraft] = useState('')
   const [promptDraft, setPromptDraft] = useState('')
+  const [nameDraft, setNameDraft] = useState('')
   const [plan, setPlan] = useState<Plan | undefined>(undefined)
   const [durable, setDurable] = useState(true)
   const [createError, setCreateError] = useState<string | undefined>()
@@ -145,6 +153,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
   const [editId, setEditId] = useState<string | undefined>(undefined)
   const [editCronDraft, setEditCronDraft] = useState('')
   const [editPromptDraft, setEditPromptDraft] = useState('')
+  const [editNameDraft, setEditNameDraft] = useState('')
   const [editRecurring, setEditRecurring] = useState(true)
   const [editOriginalCron, setEditOriginalCron] = useState('')
   const [editError, setEditError] = useState<string | undefined>()
@@ -183,6 +192,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
     setScheduleKind(SCHEDULE_KINDS[0].id)
     setScheduleDraft('')
     setPromptDraft('')
+    setNameDraft('')
     setPlan(undefined)
     setDurable(true)
     setCreateError(undefined)
@@ -207,7 +217,14 @@ export function Automations({ onDone }: Props): React.ReactNode {
       }
       // Kill-switch durable-задач понижает до сессионной — как в CronCreateTool.call.
       const effectiveDurable = durable && isDurableCronEnabled()
-      const id = await addCronTask(plan.cron, promptDraft, plan.recurring, effectiveDurable)
+      const id = await addCronTask(
+        plan.cron,
+        promptDraft,
+        plan.recurring,
+        effectiveDurable,
+        undefined,
+        nameDraft.trim() || undefined,
+      )
       // Включаем планировщик, чтобы задача стреляла уже в этой сессии.
       setScheduledTasksEnabled(true)
       const next = await refresh()
@@ -239,6 +256,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
     setEditId(row.task.id)
     setEditCronDraft(row.task.cron)
     setEditPromptDraft(row.task.prompt)
+    setEditNameDraft(row.task.name ?? '')
     setEditRecurring(Boolean(row.task.recurring))
     setEditOriginalCron(row.task.cron)
     setEditStep('schedule')
@@ -266,10 +284,16 @@ export function Automations({ onDone }: Props): React.ReactNode {
         setEditError('Промпт не может быть пустым')
         return
       }
+      const name = editNameDraft.trim()
+      if (name.length > NAME_MAX) {
+        setEditError(`Название: не больше ${NAME_MAX} символов`)
+        return
+      }
       const updated = await updateCronTask(editId, {
         cron,
         prompt,
         recurring: editRecurring,
+        name,
       })
       if (!updated) {
         setEditError('Задание не найдено — возможно, удалено в другой сессии')
@@ -294,6 +318,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
     editId,
     editCronDraft,
     editPromptDraft,
+    editNameDraft,
     editRecurring,
     editOriginalCron,
     refresh,
@@ -346,7 +371,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
             }
             setEditPromptDraft(trimmed)
             setEditError(undefined)
-            setEditStep('confirm')
+            setEditStep('name')
           },
         )
         if (result === 'cancel') {
@@ -355,9 +380,32 @@ export function Automations({ onDone }: Props): React.ReactNode {
         }
         return
       }
+      if (editStep === 'name') {
+        const result = applyTextFieldKey(
+          input,
+          key,
+          editNameDraft,
+          setEditNameDraft,
+          value => {
+            const trimmed = value.trim()
+            if (trimmed.length > NAME_MAX) {
+              setEditError(`Название: не больше ${NAME_MAX} символов`)
+              return
+            }
+            setEditNameDraft(trimmed)
+            setEditError(undefined)
+            setEditStep('confirm')
+          },
+        )
+        if (result === 'cancel') {
+          setEditStep('prompt')
+          setEditError(undefined)
+        }
+        return
+      }
       // editStep === 'confirm'
       if (key.escape) {
-        setEditStep('prompt')
+        setEditStep('name')
         return
       }
       if (input === 's') {
@@ -428,7 +476,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
             }
             setPromptDraft(trimmed)
             setCreateError(undefined)
-            setCreateStep('confirm')
+            setCreateStep('name')
           },
         )
         if (result === 'cancel') {
@@ -437,9 +485,32 @@ export function Automations({ onDone }: Props): React.ReactNode {
         }
         return
       }
+      if (createStep === 'name') {
+        const result = applyTextFieldKey(
+          input,
+          key,
+          nameDraft,
+          setNameDraft,
+          value => {
+            const trimmed = value.trim()
+            if (trimmed.length > NAME_MAX) {
+              setCreateError(`Название: не больше ${NAME_MAX} символов`)
+              return
+            }
+            setNameDraft(trimmed)
+            setCreateError(undefined)
+            setCreateStep('confirm')
+          },
+        )
+        if (result === 'cancel') {
+          setCreateStep('prompt')
+          setCreateError(undefined)
+        }
+        return
+      }
       // createStep === 'confirm'
       if (key.escape) {
-        setCreateStep('prompt')
+        setCreateStep('name')
         return
       }
       if (input === 's') {
@@ -566,6 +637,25 @@ export function Automations({ onDone }: Props): React.ReactNode {
         </Box>
       )
     }
+    if (createStep === 'name') {
+      return (
+        <Box flexDirection="column" borderStyle="round" paddingX={1}>
+          <Text bold>/automations — новое задание · название</Text>
+          <Box marginTop={1}>
+            <Text>Название: {nameDraft}</Text>
+          </Box>
+          <Box>
+            <Text dimColor>
+              Необязательно: как задание отображается в списках. Пустое поле — без названия.
+            </Text>
+          </Box>
+          {createError && <Text color="red">{createError}</Text>}
+          <Box marginTop={1}>
+            <Text dimColor>Enter — далее · Esc — назад · Ctrl+U — очистить</Text>
+          </Box>
+        </Box>
+      )
+    }
     // createStep === 'confirm'
     const next = plan
       ? (() => {
@@ -577,6 +667,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
       <Box flexDirection="column" borderStyle="round" paddingX={1}>
         <Text bold>/automations — новое задание · проверка</Text>
         <Box flexDirection="column" marginTop={1}>
+          <Text>Название: {nameDraft.trim() || '—'}</Text>
           <Text>Расписание: {plan ? scheduleLabel(plan.cron) : '—'}</Text>
           <Text>Тип: {plan?.recurring ? 'повторяющаяся' : 'однократная'}</Text>
           <Text>
@@ -646,6 +737,25 @@ export function Automations({ onDone }: Props): React.ReactNode {
         </Box>
       )
     }
+    if (editStep === 'name') {
+      return (
+        <Box flexDirection="column" borderStyle="round" paddingX={1}>
+          <Text bold>/automations — изменение задания {editId} · название</Text>
+          <Box marginTop={1}>
+            <Text>Название: {editNameDraft}</Text>
+          </Box>
+          <Box>
+            <Text dimColor>
+              Пустое поле уберёт название — в списках снова показывается промпт.
+            </Text>
+          </Box>
+          {editError && <Text color="red">{editError}</Text>}
+          <Box marginTop={1}>
+            <Text dimColor>Enter — далее · Esc — назад · Ctrl+U — очистить</Text>
+          </Box>
+        </Box>
+      )
+    }
     // editStep === 'confirm'
     const newCron = editCronDraft.trim().replace(/\s+/g, ' ')
     const newFields = parseCronExpression(newCron)
@@ -655,6 +765,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
       <Box flexDirection="column" borderStyle="round" paddingX={1}>
         <Text bold>/automations — изменение задания {editId} · проверка</Text>
         <Box flexDirection="column" marginTop={1}>
+          <Text>Название: {editNameDraft.trim() || '—'}</Text>
           <Text>
             Расписание: {cronChanged ? `${editOriginalCron} → ${scheduleLabel(newCron)}` : scheduleLabel(newCron)}
           </Text>
@@ -687,6 +798,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
       <Box flexDirection="column" borderStyle="round" paddingX={1}>
         <Text bold>Задание {task.id}</Text>
         <Box flexDirection="column" marginTop={1}>
+          {taskName(task) && <Text>Название: {taskName(task)}</Text>}
           <Text>Расписание: {scheduleLabel(task.cron)}</Text>
           <Text>Тип: {typeLabel(current)}</Text>
           <Text>Создана: {formatTime(task.createdAt)}</Text>
@@ -731,8 +843,9 @@ export function Automations({ onDone }: Props): React.ReactNode {
             <Box key={row.task.id} paddingLeft={1}>
               <Text color={index === selected ? 'cyan' : undefined}>
                 {index === selected ? '❯ ' : '  '}
-                {scheduleLabel(row.task.cron)} · {typeLabel(row)} ·{' '}
-                {truncate(row.task.prompt, PROMPT_PREVIEW_LEN)}
+                {taskName(row.task)
+                  ? `${truncate(taskName(row.task)!, 40)} · ${scheduleLabel(row.task.cron)} · ${typeLabel(row)}`
+                  : `${scheduleLabel(row.task.cron)} · ${typeLabel(row)} · ${truncate(row.task.prompt, PROMPT_PREVIEW_LEN)}`}
               </Text>
             </Box>
           ))

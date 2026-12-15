@@ -32,6 +32,13 @@ const inputSchema = lazySchema(() =>
         'Standard 5-field cron expression in local time: "M H DoM Mon DoW" (e.g. "*/5 * * * *" = every 5 minutes, "30 14 28 2 *" = Feb 28 at 2:30pm local once).',
       ),
     prompt: z.string().describe('The prompt to enqueue at each fire time.'),
+    name: z
+      .string()
+      .max(80)
+      .optional()
+      .describe(
+        'Optional short human-readable label for the task, shown in /automations and /triggers instead of the prompt snippet. Omit unless the user names the task.',
+      ),
     recurring: semanticBoolean(z.boolean().optional()).describe(
       `true (default) = fire on every cron match until deleted or auto-expired after ${DEFAULT_MAX_AGE_DAYS} days. false = fire once at the next match, then auto-delete. Use false for "remind me at X" one-shot requests with pinned minute/hour/dom/month.`,
     ),
@@ -114,7 +121,7 @@ export const CronCreateTool = buildTool({
     }
     return { result: true }
   },
-  async call({ cron, prompt, recurring = true, durable = false }) {
+  async call({ cron, prompt, name, recurring = true, durable = false }) {
     // Kill switch forces session-only; schema stays stable so the model sees
     // no validation errors when the gate flips mid-session.
     const effectiveDurable = durable && isDurableCronEnabled()
@@ -124,6 +131,7 @@ export const CronCreateTool = buildTool({
       recurring,
       effectiveDurable,
       getTeammateContext()?.agentId,
+      name,
     )
     // Enable the scheduler so the task fires in this session. The
     // useScheduledTasks hook polls this flag and will start watching

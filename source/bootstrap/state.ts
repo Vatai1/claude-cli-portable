@@ -1282,6 +1282,8 @@ export type SessionCronTask = {
   cron: string
   prompt: string
   createdAt: number
+  /** Optional human-readable label, same semantics as CronTask.name. */
+  name?: string
   recurring?: boolean
   /**
    * When set, the task was created by an in-process teammate (not the team lead).

@@ -197,7 +197,9 @@ export function Triggers({ onDone }: Props): React.ReactNode {
               <Text color={index === selected ? 'cyan' : undefined}>
                 {index === selected ? '❯ ' : '  '}
                 {task.cron} {task.recurring ? '' : '(разовый)'} ·{' '}
-                {truncate(task.prompt, PROMPT_PREVIEW_LEN)}
+                {task.name?.trim()
+                  ? truncate(task.name, PROMPT_PREVIEW_LEN)
+                  : truncate(task.prompt, PROMPT_PREVIEW_LEN)}
               </Text>
             </Box>
           ))

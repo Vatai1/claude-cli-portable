@@ -29,6 +29,12 @@ import { jsonStringify } from './slowOperations.js'
 
 export type CronTask = {
   id: string
+  /**
+   * Optional short human-readable label. Shown in /automations and
+   * /triggers instead of the prompt snippet when set; the prompt stays the
+   * authoritative payload. Trimmed, non-empty; absent on old files.
+   */
+  name?: string
   /** 5-field cron string (local time) — validated on write, re-validated on read. */
   cron: string
   /** Prompt to enqueue when the task fires. */
@@ -124,11 +130,18 @@ export async function readCronTasks(dir?: string): Promise<CronTask[]> {
       )
       continue
     }
+    // Name is optional: keep the trimmed non-empty string, drop anything
+    // else (empty string, non-string) so it reads back as undefined.
+    const normalizedName =
+      typeof t.name === 'string' && t.name.trim() !== ''
+        ? t.name.trim()
+        : undefined
     out.push({
       id: t.id,
       cron: t.cron,
       prompt: t.prompt,
       createdAt: t.createdAt,
+      ...(normalizedName !== undefined ? { name: normalizedName } : {}),
       ...(typeof t.lastFiredAt === 'number'
         ? { lastFiredAt: t.lastFiredAt }
         : {}),
@@ -197,15 +210,18 @@ export async function addCronTask(
   recurring: boolean,
   durable: boolean,
   agentId?: string,
+  name?: string,
 ): Promise<string> {
   // Short ID — 8 hex chars is plenty for MAX_JOBS=50, avoids slice/prefix
   // juggling between the tool layer (shows short IDs) and disk.
   const id = randomUUID().slice(0, 8)
+  const normalizedName = name?.trim() || undefined
   const task = {
     id,
     cron,
     prompt,
     createdAt: Date.now(),
+    ...(normalizedName !== undefined ? { name: normalizedName } : {}),
     ...(recurring ? { recurring: true } : {}),
   }
   if (!durable) {
@@ -267,7 +283,7 @@ export async function removeCronTasks(
  */
 export async function updateCronTask(
   id: string,
-  patch: { cron?: string; prompt?: string; recurring?: boolean },
+  patch: { cron?: string; prompt?: string; recurring?: boolean; name?: string },
   dir?: string,
 ): Promise<boolean> {
   const normalizedCron =
@@ -290,6 +306,13 @@ export async function updateCronTask(
     // Canonical on-disk shape: recurring is present only when true.
     if (patch.recurring) task.recurring = true
     else delete task.recurring
+  }
+  if (patch.name !== undefined) {
+    // Trimmed non-empty sets the label; empty clears it. Canonical shape:
+    // absent rather than empty-string on disk.
+    const normalizedName = patch.name.trim()
+    if (normalizedName === '') delete task.name
+    else task.name = normalizedName
   }
   if (cronChanged) {
     task.createdAt = Date.now()

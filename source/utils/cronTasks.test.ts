@@ -51,6 +51,50 @@ afterAll(() => {
   rmSync(configDir, { recursive: true, force: true })
 })
 
+describe('updateCronTask: name', () => {
+  it('задаёт название, не трогая расписание', async () => {
+    const updated = await updateCronTask(
+      'abcd1234',
+      { name: 'Утренняя газета' },
+      projectDir,
+    )
+    expect(updated).toBe(true)
+    const tasks = await readCronTasks(projectDir)
+    expect(tasks[0].name).toBe('Утренняя газета')
+    expect(tasks[0].cron).toBe('0 9 * * *')
+    expect(tasks[0].createdAt).toBe(1_000)
+    expect(tasks[0].lastFiredAt).toBe(2_000)
+  })
+
+  it('очищает название пустой строкой', async () => {
+    seedTasks([{ ...SEED[0], name: 'старое название' }])
+    await updateCronTask('abcd1234', { name: '   ' }, projectDir)
+    const tasks = await readCronTasks(projectDir)
+    expect(tasks[0].name).toBeUndefined()
+  })
+
+  it('нормализует название при чтении: обрезает пробелы, пустое и не-строка отбрасываются', async () => {
+    seedTasks([
+      { ...SEED[0], name: '  сводка  ' },
+      { ...SEED[0], id: 'bbbb2222', name: '' },
+      { ...SEED[0], id: 'cccc3333', name: 42 },
+    ])
+    const tasks = await readCronTasks(projectDir)
+    const byId = new Map(tasks.map(t => [t.id, t]))
+    expect(byId.get('abcd1234')?.name).toBe('сводка')
+    expect(byId.get('bbbb2222')?.name).toBeUndefined()
+    expect(byId.get('cccc3333')?.name).toBeUndefined()
+  })
+
+  it('название не мешает правке промпта и переживает её', async () => {
+    seedTasks([{ ...SEED[0], name: 'газета' }])
+    await updateCronTask('abcd1234', { prompt: 'новый промпт' }, projectDir)
+    const tasks = await readCronTasks(projectDir)
+    expect(tasks[0].name).toBe('газета')
+    expect(tasks[0].prompt).toBe('новый промпт')
+  })
+})
+
 describe('updateCronTask', () => {
   it('изменяет промпт и сохраняет якорь расписания', async () => {
     const updated = await updateCronTask(

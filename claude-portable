@@ -63,7 +63,7 @@ if ! gateway_ok; then
       sleep 0.5
     done
     if [ -n "$mux_ready" ]; then
-      printf '%s\n' "Mux запущен в фоне (PID $mux_pid). Останов: pkill claude-code-mux. Лог: $mux_log"
+      printf '%s\n' "Mux запущен в фоне (PID $mux_pid). Останов: pkill claude-code-mux. Лог: $mux_log" >&2
     else
       printf '%s\n' "Mux не удалось запустить (порт 18766 занят или ошибка); GPT недоступен. Лог: $mux_log" >&2
     fi
@@ -81,7 +81,7 @@ if gateway_ok; then
     models_dir="$(dirname "$MODELS_FILE")"
     if mkdir -p "$models_dir" 2>/dev/null; then
       models_tmp="$models_dir/.models-$$"
-      if printf '%s\n' "$codex_ids" | tr ' ' '\n' >"$models_tmp" 2>/dev/null; then
+      if { printf '%s\n' "$codex_ids" | tr ' ' '\n' >"$models_tmp"; } 2>/dev/null; then
         mv -f "$models_tmp" "$MODELS_FILE" 2>/dev/null || rm -f "$models_tmp" 2>/dev/null || true
       else
         rm -f "$models_tmp" 2>/dev/null || true

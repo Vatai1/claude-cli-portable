@@ -13,6 +13,33 @@ MODELS_FILE="${CODEX_MODELS_FILE:-$DATA_DIR/models.txt}"
 ENV_FILE="$DATA_DIR/env"
 GATEWAY='http://127.0.0.1:18766'
 
+# --- Изолированный режим (разработка): --isolate перенаправляет конфиг CLI
+# в .isolate/ репозитория через CLAUDE_CONFIG_DIR. Глобальные ~/.claude
+# (плагины, скиллы, хуки, settings.json) и ~/.claude.json не читаются и не
+# изменяются. Флаг изымается и CLI не передаётся.
+cli_args=()
+isolate=0
+for arg in "$@"; do
+  if [ "$arg" = "--isolate" ]; then
+    isolate=1
+  else
+    cli_args+=("$arg")
+  fi
+done
+if [ "$isolate" = 1 ]; then
+  ISOLATE_DIR="$ROOT/.isolate"
+  mkdir -p "$ISOLATE_DIR/claude"
+  chmod 700 "$ISOLATE_DIR/claude" 2>/dev/null || true
+  export CLAUDE_CONFIG_DIR="$ISOLATE_DIR/claude"
+  # Свежий конфиг: онбординг помечаем пройденным — экран выбора способа
+  # входа в этой сборке не нужен, аутентификация задаётся окружением.
+  if [ ! -s "$ISOLATE_DIR/claude/.claude.json" ]; then
+    printf '%s\n' '{"hasCompletedOnboarding":true,"theme":"dark"}' \
+      >"$ISOLATE_DIR/claude/.claude.json" 2>/dev/null || true
+  fi
+  printf '%s\n' "Изолированный режим: конфиг CLI — $ISOLATE_DIR/claude; глобальные ~/.claude* не используются." >&2
+fi
+
 # --- Ключ GLM: переменная окружения имеет приоритет, затем локальный файл.
 # При запуске ключ не запрашивается. Ввести или заменить его можно командой
 # /connect (клавиша k) внутри CLI — она сохраняет ключ в файл для будущих запусков.
@@ -103,4 +130,4 @@ export ANTHROPIC_DEFAULT_SONNET_MODEL="$ANTHROPIC_MODEL"
 export ANTHROPIC_DEFAULT_HAIKU_MODEL="$ANTHROPIC_SMALL_FAST_MODEL"
 export CLAUDE_CODE_LOCAL_PROVIDER=zai
 export USE_BUILTIN_RIPGREP=0 DISABLE_AUTOUPDATER=1 DISABLE_INSTALLATION_CHECKS=1 DISABLE_TELEMETRY=1
-exec bun run "$ROOT/source/claude-oss.tsx" "$@"
+exec bun run "$ROOT/source/claude-oss.tsx" ${cli_args[@]+"${cli_args[@]}"}

@@ -33,7 +33,7 @@ import {
 import { has1mContext } from '../context.js'
 import { getGlobalConfig } from '../config.js'
 import { getCodexModelIds } from './codexGateway.js'
-import { getLocalProviderModelOptions } from './localProviderModels.js'
+import { getLocalProviderModelOptions, getActiveProviderModels, resolveLocalProviderModel } from './localProviderModels.js'
 
 // @[MODEL LAUNCH]: Update all the available and default model option strings below.
 
@@ -485,7 +485,7 @@ export function getModelOptions(fastMode = false): ModelOption[] {
   }
 
   for (const { value, label, description } of getLocalProviderModelOptions()) {
-    if (!options.some(existing => existing.label === label || existing.value === value)) {
+    if (!options.some(existing => existing.value === value)) {
       options.push({ value, label, description })
     }
   }
@@ -494,7 +494,7 @@ export function getModelOptions(fastMode = false): ModelOption[] {
     const tier = id.match(/-(astra|terra|sol|luna)$/)?.[1]
     return ({ astra: 0, terra: 1, sol: 2, luna: 3 } as Record<string, number>)[tier ?? ''] ?? 4
   }
-  const codexModels = getCodexModelIds().sort((a, b) =>
+  const codexModels = [...new Set([...getCodexModelIds(), ...getActiveProviderModels().filter(({ provider }) => provider.kind === 'codex').map(({ value }) => value)])].sort((a, b) =>
     codexTier(a) - codexTier(b) || b.localeCompare(a, undefined, { numeric: true }),
   )
   for (const id of codexModels) {
@@ -566,6 +566,10 @@ export function getModelOptions(fastMode = false): ModelOption[] {
  * Always preserves the "Default" option (value: null).
  */
 function filterModelOptionsByAllowlist(options: ModelOption[]): ModelOption[] {
+  options = options.filter(option => {
+    if (option.value === null) return true
+    try { resolveLocalProviderModel(option.value); return true } catch { return false }
+  })
   if (process.env.CLAUDE_CODE_LOCAL_PROVIDER) {
     let seenFreeLLM = false
     options = options.filter(option => {

@@ -1,78 +1,21 @@
 import * as React from 'react'
-import { useCallback, useEffect, useState } from 'react'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { useEffect, useState } from 'react'
 import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js'
 import { Box, Text, useInput } from '../../ink.js'
 import type { LocalJSXCommandCall, LocalJSXCommandOnDone } from '../../types/command.js'
-import { CODEX_GATEWAY_URL, getCodexModelIds } from '../../utils/model/codexGateway.js'
+import { CODEX_GATEWAY_URL } from '../../utils/model/codexGateway.js'
 import { getProxyFetchOptions } from '../../utils/proxy.js'
+import { notifyUsageChange } from '../../components/SubscriptionUsage.js'
+import { readProviderRegistry, updateProviderRegistry, type Provider, type Registry } from '../../utils/model/providerRegistry.js'
 
-const KEY_ENV_PREFIX = 'GLM_ZAI_CODING_PLAN_KEY='
-
-/** Local env file read by the launcher on every start (mode 0600). */
-function getEnvFilePath(): string {
-  return join(
-    process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share'),
-    'claude-cli-portable',
-    'env',
-  )
-}
-
-function isKeyPersisted(): boolean {
-  try {
-    return readFileSync(getEnvFilePath(), 'utf8')
-      .split(/\r?\n/)
-      .some(line => line.startsWith(KEY_ENV_PREFIX) && line.slice(KEY_ENV_PREFIX.length).trim() !== '')
-  } catch {
-    return false
-  }
-}
-
-/** Persist the key the same way the launcher reads it: temp file + rename. */
-function persistKey(key: string): string | undefined {
-  try {
-    const path = getEnvFilePath()
-    mkdirSync(dirname(path), { recursive: true })
-    const tmp = join(dirname(path), `.env-${process.pid}-${Date.now()}`)
-    writeFileSync(tmp, `${KEY_ENV_PREFIX}${key}\n`, { mode: 0o600, flag: 'wx' })
-    renameSync(tmp, path)
-    return undefined
-  } catch (error) {
-    return (error as Error).message
-  }
-}
-
-type Props = {
-  onDone: LocalJSXCommandOnDone
-}
-
-type GatewayStatus = 'checking' | 'up' | 'down'
-type ZaiStatus =
-  | 'idle'
-  | 'no-key'
-  | 'checking'
-  | 'ok'
-  | 'invalid-key'
-  | 'quota'
-  | 'unreachable'
-  | 'http-error'
-type Mode = 'view' | 'key-entry'
+type Props = { onDone: LocalJSXCommandOnDone }
+type ZaiStatus = 'idle' | 'no-key' | 'checking' | 'ok' | 'invalid-key' | 'quota' | 'unreachable' | 'http-error'
+type ProviderWithDisabled = Provider & { disabledModels?: string[] }
+type Screen = 'providers' | 'provider' | 'models' | 'entry'
+type Entry = 'key' | 'url' | 'model' | 'name' | 'new-url' | 'new-models'
 
 const CODEX_MODEL_RE = /^gpt-[a-z0-9.-]+$/
 const ZAI_DEFAULT_BASE_URL = 'https://api.z.ai/api/anthropic'
-
-function getModelsFilePath(): string {
-  return (
-    process.env.CODEX_MODELS_FILE ??
-    join(
-      process.env.XDG_DATA_HOME ?? join(homedir(), '.local/share'),
-      'claude-cli-portable',
-      'models.txt',
-    )
-  )
-}
 
 /** Fetch the GPT model catalog from the local Codex gateway (mux). */
 async function fetchGatewayModelIds(timeoutMs = 4000): Promise<string[]> {
@@ -103,12 +46,12 @@ async function fetchGatewayModelIds(timeoutMs = 4000): Promise<string[]> {
  * connectivity and key validity. Costs at most 1 token of quota.
  */
 async function testZaiProvider(
-  token: string,
+  token: string, baseURLValue?: string, modelValue?: string,
 ): Promise<{ status: ZaiStatus; detail?: string }> {
   const baseURL = (
-    process.env.ANTHROPIC_BASE_URL || ZAI_DEFAULT_BASE_URL
+    baseURLValue || ZAI_DEFAULT_BASE_URL
   ).replace(/\/+$/, '')
-  const model = process.env.ANTHROPIC_SMALL_FAST_MODEL || 'glm-5.3-flash'
+  const model = modelValue || 'glm-5.3-flash'
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 20_000)
   try {
@@ -118,6 +61,7 @@ async function testZaiProvider(
     >
     const response = await fetch(`${baseURL}/v1/messages`, {
       method: 'POST',
+      redirect: 'error',
       signal: controller.signal,
       headers: {
         'content-type': 'application/json',
@@ -162,20 +106,6 @@ async function testZaiProvider(
   }
 }
 
-/** Persist the catalog the same way update-models.py does: temp file + rename. */
-function persistCatalog(ids: string[]): string | undefined {
-  try {
-    const path = getModelsFilePath()
-    mkdirSync(dirname(path), { recursive: true })
-    const tmp = join(dirname(path), `.models-${process.pid}-${Date.now()}`)
-    writeFileSync(tmp, `${ids.join('\n')}\n`, { mode: 0o600, flag: 'wx' })
-    renameSync(tmp, path)
-    return undefined
-  } catch (error) {
-    return (error as Error).message
-  }
-}
-
 function zaiStatusLabel(
   status: ZaiStatus,
   detail?: string,
@@ -207,240 +137,171 @@ function zaiStatusLabel(
 }
 
 export function Connect({ onDone }: Props): React.ReactNode {
-  const [mode, setMode] = useState<Mode>('view')
-  const [keyDraft, setKeyDraft] = useState('')
-  const [gateway, setGateway] = useState<{ status: GatewayStatus; ids: string[] }>({
-    status: 'checking',
-    ids: [],
-  })
-  const [zai, setZai] = useState<{ status: ZaiStatus; detail?: string }>({
-    status: 'idle',
-  })
+  const [registry, setRegistry] = useState<Registry | undefined>()
   const [notice, setNotice] = useState<string | undefined>()
+  useEffect(() => {
+    let active = true
+    void (async () => {
+      try { const result = await readProviderRegistry(); if (active) setRegistry(result) }
+      catch (error) { if (active) setNotice(`Ошибка реестра: ${String(error)}`) }
+    })()
+    return () => { active = false }
+  }, [])
+  const [screen, setScreen] = useState<Screen>('providers')
+  const [providerId, setProviderId] = useState('')
+  const [cursor, setCursor] = useState(0)
+  const [entry, setEntry] = useState<Entry>('key')
+  const [draft, setDraft] = useState('')
+  const [newName, setNewName] = useState('')
+  const [newURL, setNewURL] = useState('')
   const [busy, setBusy] = useState(false)
-  const [keyUpdatedAt, setKeyUpdatedAt] = useState<string | undefined>()
-
-  const close = useCallback(() => {
-    onDone('Connect закрыт', { display: 'system' })
-  }, [onDone])
-
+  const [zai, setZai] = useState<{ status: ZaiStatus; detail?: string }>({ status: 'idle' })
+  const provider = registry?.providers.find(p => p.id === providerId) as ProviderWithDisabled | undefined
+  const close = () => onDone('Connect закрыт', { display: 'system' })
   useExitOnCtrlCDWithKeybindings(close)
 
-  const checkGateway = useCallback(async () => {
-    setGateway({ status: 'checking', ids: [] })
-    try {
-      const ids = await fetchGatewayModelIds()
-      setGateway({ status: 'up', ids })
-    } catch {
-      setGateway({ status: 'down', ids: [] })
-    }
-  }, [])
-
-  useEffect(() => {
-    void checkGateway()
-  }, [checkGateway])
-
-  const refreshCatalog = useCallback(async () => {
+  const save = async (change: (registry: Registry) => void, message: string) => {
     setBusy(true)
-    setNotice(undefined)
     try {
-      const ids = await fetchGatewayModelIds()
-      setGateway({ status: 'up', ids })
-      if (ids.length === 0) {
-        setNotice('Шлюз доступен, но GPT-моделей не вернул; каталог не изменён')
-        return
-      }
-      process.env.CLAUDE_CODE_CODEX_MODELS = ids.join(' ')
-      const persistError = persistCatalog(ids)
-      setNotice(
-        persistError
-          ? `Каталог обновлён в сессии (${ids.length} моделей), но файл не записан: ${persistError}`
-          : `Каталог GPT обновлён: ${ids.length} моделей — доступны сразу и в /model`,
-      )
-    } catch {
-      setGateway({ status: 'down', ids: [] })
-      setNotice('Шлюз недоступен — GPT-запросы не пройдут. Перезапустите launcher или ./mux-start')
-    } finally {
-      setBusy(false)
+      const updated = await updateProviderRegistry(change)
+      setRegistry(updated)
+      setNotice(message)
+      notifyUsageChange()
+    } catch (error) { setNotice(`Ошибка сохранения: ${String(error)}`) }
+    finally { setBusy(false) }
+  }
+  const changeProvider = (change: (p: ProviderWithDisabled) => void, message = 'Сохранено') => {
+    void save(reg => {
+      const p = reg.providers.find(item => item.id === providerId) as ProviderWithDisabled | undefined
+      if (!p) throw new Error('Провайдер не найден')
+      change(p)
+    }, message)
+  }
+  const startEntry = (type: Entry, value = '') => { setEntry(type); setDraft(value); setScreen('entry') }
+  const submit = (value: string) => {
+    const v = value.trim()
+    if (entry === 'name') {
+      if (!v) { setNotice('Введите название'); return }
+      setNewName(v); startEntry('new-url'); return
     }
-  }, [])
-
-  const runTests = useCallback(async () => {
-    setBusy(true)
-    setNotice(undefined)
-    void checkGateway()
-    const token = process.env.ANTHROPIC_AUTH_TOKEN || process.env.GLM_ZAI_CODING_PLAN_KEY || ''
-    if (!token) {
-      setZai({ status: 'no-key' })
-    } else {
-      setZai({ status: 'checking' })
-      setZai(await testZaiProvider(token))
+    if (entry === 'new-url') {
+      if (!v) { setNotice('Введите URL'); return }
+      setNewURL(v); startEntry('new-models'); return
     }
-    setBusy(false)
-  }, [checkGateway])
+    if (entry === 'new-models') {
+      const models = [...new Set(v.split(/[\s,]+/).filter(Boolean))]
+      if (!models.length) { setNotice('Введите хотя бы одну модель'); return }
+      const id = `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+      void save(reg => { reg.providers.push({ id, name: newName, kind: 'anthropic-compatible', enabled: true, baseURL: newURL, models, disabledModels: [], quotaEnabled: false }) }, 'Провайдер добавлен')
+      setScreen('providers'); setCursor(0); return
+    }
+    if (entry === 'model') {
+      if (!v || /\s/.test(v)) { setNotice('Введите один идентификатор модели без пробелов'); return }
+      changeProvider(p => { if (p.models.includes(v)) throw new Error('Модель уже существует'); p.models.push(v) })
+      setScreen('models'); return
+    }
+    if (entry === 'key') {
+      changeProvider(p => { if (v) p.secret = v; else delete p.secret }, 'Ключ сохранён')
+      setZai({ status: 'idle' })
+    } else changeProvider(p => { if (v) p.baseURL = v; else delete p.baseURL }, 'URL сохранён')
+    setDraft(''); setScreen('provider')
+  }
+  const builtin = provider ? ['codex', 'zai', 'freellm'].includes(provider.id) : false
+  const keySource = provider ? registry?.keySources?.[provider.id] : undefined
+  const providerItems = provider ? [
+    `Включён: ${provider.enabled ? 'да' : 'нет'}`,
+    `Ключ: ${provider.secret ? `••••••••${keySource ? ` (${keySource})` : ''}` : 'не задан'}`,
+    `URL: ${provider.baseURL || 'не задан'}`,
+    `Модели: ${provider.models.length}`,
+    ...(['codex', 'zai'].includes(provider.id) ? [`Квоты: ${provider.quotaEnabled ? 'вкл' : 'выкл'}`] : provider.id === 'freellm' ? ['Квоты: не поддерживается'] : []),
+    ...(provider.id === 'codex' ? ['Обновить каталог Codex'] : []),
+    ...(provider.id === 'zai' ? [`Проверить Z.ai: ${zaiStatusLabel(zai.status, zai.detail).text}`] : []),
+    ...(!builtin ? ['Удалить провайдера'] : []),
+  ] : []
+  const items = screen === 'providers' ? [...(registry?.providers.map(p => `${p.name} · ${p.enabled ? 'вкл' : 'выкл'}`) ?? []), 'Добавить провайдера'] : screen === 'provider' ? providerItems : screen === 'models' ? [...(provider?.models.map(m => `${provider.disabledModels?.includes(m) ? '○' : '●'} ${m}${registry?.defaultModel?.providerId === provider?.id && registry.defaultModel?.model === m ? ' ★' : ''}`) ?? []), 'Добавить модель'] : []
 
-  const confirmKey = useCallback(
-    (value: string) => {
-      const trimmed = value.trim()
-      if (trimmed) {
-        // ANTHROPIC_AUTH_TOKEN drives requests; the source var keeps
-        // getAlternateModelProvider() consistent. The env file makes the
-        // key survive future launches (the launcher reads it).
-        process.env.GLM_ZAI_CODING_PLAN_KEY = trimmed
-        process.env.ANTHROPIC_AUTH_TOKEN = trimmed
-        setZai({ status: 'idle' })
-        const persistError = persistKey(trimmed)
-        setNotice(
-          persistError
-            ? `Ключ применён для сессии, но не сохранён в файл: ${persistError}`
-            : 'Ключ Z.ai сохранён и применён · нажмите t для проверки',
-        )
-        setKeyUpdatedAt(new Date().toLocaleTimeString())
-      } else {
-        setNotice('Введён пустой ключ — ничего не изменено')
+  useInput((input, key) => {
+    if (busy) return
+    if (screen === 'entry') {
+      if (key.escape) { setDraft(''); setScreen(entry === 'model' ? 'models' : entry === 'name' || entry === 'new-url' || entry === 'new-models' ? 'providers' : 'provider'); return }
+      if (key.return) { submit(draft); return }
+      if (key.backspace || key.delete) { setDraft(d => d.slice(0, -1)); return }
+      if (key.ctrl || key.meta || key.tab) return
+      if (input) {
+        const clean = input.replace(/[\x00-\x1f\x7f]/g, '')
+        if (/[\r\n]/.test(input)) submit(draft + clean)
+        else setDraft(d => d + clean)
       }
-      setKeyDraft('')
-      setMode('view')
-    },
-    [],
-  )
-
-  useInput(
-    (input, key) => {
-      if (mode === 'key-entry') {
-        if (key.escape) {
-          setKeyDraft('')
-          setMode('view')
-          return
-        }
-        if (key.return) {
-          confirmKey(keyDraft)
-          return
-        }
-        if (key.backspace || key.delete) {
-          setKeyDraft(draft => draft.slice(0, -1))
-          return
-        }
-        if (key.ctrl || key.meta || key.tab) return
-        if (input) {
-          // Pasted text may arrive as one event, possibly with a trailing
-          // newline — treat that as Enter, like a terminal prompt would.
-          const containsReturn = /[\r\n]/.test(input)
-          const cleaned = input.replace(/[\x00-\x1f\x7f]/g, '')
-          if (containsReturn) {
-            confirmKey(keyDraft + cleaned)
-          } else if (cleaned) {
-            setKeyDraft(draft => draft + cleaned)
-          }
-        }
-        return
-      }
-      if (key.escape) {
-        close()
-        return
-      }
-      if (busy || key.return || key.ctrl || key.meta || key.tab) return
-      if (input === 'r') void refreshCatalog()
-      else if (input === 't') void runTests()
-      else if (input === 'k') {
-        setKeyDraft('')
-        setMode('key-entry')
-      } else if (input === 'q') close()
-    },
-    { isActive: true },
-  )
-
-  const hasZaiKey = Boolean(
-    process.env.ANTHROPIC_AUTH_TOKEN || process.env.GLM_ZAI_CODING_PLAN_KEY,
-  )
-  const keyPersisted = isKeyPersisted()
-  const keyLabel = !hasZaiKey
-    ? 'не задан'
-    : keyPersisted
-      ? 'задан (сохранён)'
-      : 'задан (не сохранён)'
-  const zaiBase = process.env.ANTHROPIC_BASE_URL || ZAI_DEFAULT_BASE_URL
-  const mainModel = process.env.ANTHROPIC_MODEL || 'glm-5.4'
-  const fastModel = process.env.ANTHROPIC_SMALL_FAST_MODEL || 'glm-5.3-flash'
-  const codexIds = getCodexModelIds()
-  const catalogDefined = process.env.CLAUDE_CODE_CODEX_MODELS !== undefined
-  const zaiStatus = zaiStatusLabel(zai.status, zai.detail)
-
-  const gatewayLine =
-    gateway.status === 'checking'
-      ? { text: 'проверяется…', color: undefined as 'success' | 'error' | undefined }
-      : gateway.status === 'up'
-        ? {
-            text: `доступен${gateway.ids.length > 0 ? ` · ${gateway.ids.length} GPT-моделей` : ''}`,
-            color: 'success' as const,
-          }
-        : { text: 'недоступен — перезапустите launcher или ./mux-start', color: 'error' as const }
-
-  const preview =
-    codexIds.length > 6
-      ? `${codexIds.slice(0, 6).join(', ')} … и ещё ${codexIds.length - 6}`
-      : codexIds.length > 0
-        ? codexIds.join(', ')
-        : 'пуст'
-
-  return (
-    <Box flexDirection="column" paddingX={1} gap={1}>
-      <Text bold>Connect · модели и провайдеры</Text>
-
-      <Box flexDirection="column" marginLeft={2}>
-        <Text bold>Z.ai (GLM)</Text>
-        <Text dimColor> └ endpoint: {zaiBase}</Text>
-        <Text dimColor>
-          {' '}
-          └ модели: {mainModel} (основная) · {fastModel} (быстрая)
-        </Text>
-        <Text>
-          {' '}
-          └ ключ: {keyLabel}
-          {keyUpdatedAt ? ` (обновлён ${keyUpdatedAt})` : ''}
-        </Text>
-        <Text>
-          {' '}
-          └ проверка:{' '}
-          <Text color={zaiStatus.color}>{zaiStatus.text}</Text>
-        </Text>
-      </Box>
-
-      <Box flexDirection="column" marginLeft={2}>
-        <Text bold>Codex gateway (GPT)</Text>
-        <Text dimColor> └ endpoint: {CODEX_GATEWAY_URL}</Text>
-        <Text>
-          {' '}
-          └ шлюз: <Text color={gatewayLine.color}>{gatewayLine.text}</Text>
-        </Text>
-        <Text dimColor>
-          {' '}
-          └ каталог: {catalogDefined ? preview : 'не загружен (переменная не задана)'}
-        </Text>
-      </Box>
-
-      {notice && (
-        <Box marginLeft={2}>
-          <Text color="permission">{notice}</Text>
-        </Box>
-      )}
-
-      {mode === 'key-entry' ? (
-        <Box marginLeft={2}>
-          <Text>Ключ Z.ai: </Text>
-          <Text>{'•'.repeat(keyDraft.length)}</Text>
-          <Text dimColor> [enter — применить · esc — отмена]</Text>
-        </Box>
-      ) : (
-        <Box marginLeft={2}>
-          <Text dimColor>
-            {busy ? 'выполняется…' : '[r] каталог GPT · [t] проверить · [k] ключ Z.ai · [esc] закрыть'}
-          </Text>
-        </Box>
-      )}
-    </Box>
-  )
+      return
+    }
+    if (key.escape) { if (screen === 'providers') close(); else { setScreen(screen === 'models' ? 'provider' : 'providers'); setCursor(0) }; return }
+    if (key.upArrow || key.downArrow) { if (items.length) setCursor(c => (c + (key.upArrow ? -1 : 1) + items.length) % items.length); return }
+    if (screen === 'models' && provider && (input === 'd' || input === 'D') && cursor < provider.models.length) {
+      const model = provider.models[cursor]!
+      if (provider.disabledModels?.includes(model)) { setNotice('Включите модель, чтобы сделать её дефолтной'); return }
+      void save(reg => {
+        if (reg.defaultModel?.providerId === providerId && reg.defaultModel?.model === model) reg.defaultModel = null
+        else reg.defaultModel = { providerId, model }
+      }, 'Дефолтная модель обновлена')
+      return
+    }
+    if (screen === 'models' && provider && (input === '[' || input === ']') && cursor < provider.models.length) {
+      const index = cursor, next = index + (input === '[' ? -1 : 1)
+      if (next < 0 || next >= provider.models.length) return
+      const model = provider.models[index]!
+      changeProvider(p => { const from = p.models.indexOf(model); const to = from + (input === '[' ? -1 : 1); if (from < 0 || to < 0 || to >= p.models.length) throw new Error('Порядок моделей изменился'); [p.models[from], p.models[to]] = [p.models[to]!, p.models[from]!] })
+      setCursor(next); return
+    }
+    if (!key.return && input !== ' ') return
+    if (screen === 'providers') {
+      const selected = registry?.providers[cursor]
+      if (selected) { setProviderId(selected.id); setScreen('provider'); setCursor(0) }
+      else startEntry('name')
+      return
+    }
+    if (!provider) return
+    if (screen === 'models') {
+      const model = provider.models[cursor]
+      if (!model) { startEntry('model'); return }
+      changeProvider(p => { if (!p.models.includes(model)) p.models.push(model); const disabled = p.disabledModels ?? []; p.disabledModels = disabled.includes(model) ? disabled.filter(m => m !== model) : [...disabled, model] })
+      return
+    }
+    const item = providerItems[cursor]
+    if (cursor === 0) changeProvider(p => { p.enabled = !p.enabled })
+    else if (cursor === 1) startEntry('key')
+    else if (cursor === 2) startEntry('url', provider.baseURL ?? '')
+    else if (cursor === 3) { setScreen('models'); setCursor(0) }
+    else if (item?.startsWith('Квоты:')) changeProvider(p => { p.quotaEnabled = !p.quotaEnabled })
+    else if (item === 'Обновить каталог Codex') {
+      setBusy(true)
+      void (async () => {
+        try {
+          const ids = await fetchGatewayModelIds()
+          if (!ids.length) throw new Error('Шлюз не вернул модели')
+          await save(reg => {
+            const p = reg.providers.find(x => x.id === 'codex') as ProviderWithDisabled | undefined
+            if (!p) throw new Error('Codex не найден')
+            p.models = [...new Set([...p.models, ...ids])]
+          }, `Каталог обновлён: ${ids.length} моделей`)
+        } catch (error) { setNotice(`Ошибка обновления каталога: ${String(error)}`) }
+        finally { setBusy(false) }
+      })()
+    } else if (item?.startsWith('Проверить Z.ai:')) {
+      if (!provider.secret) { setZai({ status: 'no-key' }); return }
+      setBusy(true); setZai({ status: 'checking' })
+      void testZaiProvider(provider.secret, provider.baseURL, provider.models.find(m => !provider.disabledModels?.includes(m))).then(setZai).finally(() => setBusy(false))
+    } else if (item === 'Удалить провайдера') {
+      void save(reg => { const i = reg.providers.findIndex(p => p.id === providerId); if (i < 0 || ['codex', 'zai', 'freellm'].includes(providerId)) throw new Error('Нельзя удалить провайдера'); reg.providers.splice(i, 1) }, 'Провайдер удалён')
+      setScreen('providers'); setCursor(0)
+    }
+  })
+  const prompt: Record<Entry, string> = { key: 'Ключ (пусто — удалить)', url: 'URL', model: 'ID модели', name: 'Название провайдера', 'new-url': 'Anthropic-compatible URL', 'new-models': 'Модели через пробел или запятую' }
+  return <Box flexDirection="column" paddingX={1}>
+    <Text bold>Connect · {screen === 'providers' ? 'провайдеры' : screen === 'entry' && ['name', 'new-url', 'new-models'].includes(entry) ? (newName || 'новый провайдер') : provider?.name ?? 'новый провайдер'}</Text>
+    {screen === 'entry' ? <Text>{prompt[entry]}: {entry === 'key' ? '•'.repeat(draft.length) : draft}</Text> : items.map((item, i) => <Text key={i}>{i === cursor ? '› ' : '  '}{item}</Text>)}
+    {notice && <Text color="permission">{notice}</Text>}
+    <Text dimColor>{busy ? 'Выполняется…' : screen === 'entry' ? 'Enter — сохранить · Esc — отмена' : screen === 'models' ? '↑/↓ выбор · Space вкл/выкл · D дефолт · [ / ] переместить · Enter добавить · Esc назад' : '↑/↓ выбор · Enter/Space открыть или переключить · Esc назад'}</Text>
+  </Box>
 }
 
-export const call: LocalJSXCommandCall = onDone =>
-  Promise.resolve(<Connect onDone={onDone} />)
+export const call: LocalJSXCommandCall = onDone => Promise.resolve(<Connect onDone={onDone} />)

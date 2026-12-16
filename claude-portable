@@ -7,22 +7,33 @@ command -v rg >/dev/null || { printf '%s\n' 'Установите ripgrep (rg) �
 command -v curl >/dev/null || { printf '%s\n' 'Требуется curl в PATH.' >&2; exit 1; }
 command -v python3 >/dev/null || { printf '%s\n' 'Требуется python3 в PATH.' >&2; exit 1; }
 
+provider="${CLAUDE_PROVIDER:-zai}"
+case "$provider" in
+  zai|freellm) ;;
+  *) printf 'Неизвестный CLAUDE_PROVIDER: %s\n' "$provider" >&2; exit 1 ;;
+esac
+
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/claude-cli-portable"
 MUX_BIN="$DATA_DIR/claude-code-mux"
 MODELS_FILE="${CODEX_MODELS_FILE:-$DATA_DIR/models.txt}"
 ENV_FILE="$DATA_DIR/env"
 GATEWAY='http://127.0.0.1:18766'
 
-# --- Ключ GLM: переменная окружения имеет приоритет, затем локальный файл.
-# При запуске ключ не запрашивается. Ввести или заменить его можно командой
-# /connect (клавиша k) внутри CLI — она сохраняет ключ в файл для будущих запусков.
-if [ -z "${GLM_ZAI_CODING_PLAN_KEY:-}" ] && [ -f "$ENV_FILE" ]; then
-  saved="$(sed -n 's/^GLM_ZAI_CODING_PLAN_KEY=//p' "$ENV_FILE" 2>/dev/null | head -n 1 || true)"
-  if [ -n "$saved" ]; then
-    export GLM_ZAI_CODING_PLAN_KEY="$saved"
-  fi
+# Читаем только настройки portable, не исполняя содержимое файла.
+if [ -f "$ENV_FILE" ]; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      GLM_ZAI_CODING_PLAN_KEY=*|CLAUDE_*_QUOTA=*)
+        name=${line%%=*}
+        [[ $name =~ ^[A-Z0-9_]+$ ]] || continue
+        value=${line#*=}
+        if [[ -z ${!name:-} ]]; then export "$name=${value%$'\r'}"; fi
+        ;;
+    esac
+  done < "$ENV_FILE"
+  unset line name value
 fi
-if [ -z "${GLM_ZAI_CODING_PLAN_KEY:-}" ]; then
+if [ "$provider" = zai ] && [ -z "${GLM_ZAI_CODING_PLAN_KEY:-}" ]; then
   printf '%s\n' 'Ключ GLM не задан: GPT работает, GLM-запросы отклоняются до ввода ключа (/connect, клавиша k).' >&2
 fi
 
@@ -43,7 +54,7 @@ if ! gateway_ok; then
     fi
     CCP_BIND_ADDRESS=127.0.0.1 CCP_METRICS=false CCP_TRAFFIC_LOG=false \
       CCP_CONFIG_DIR="$CCP_CONFIG_DIR" XDG_STATE_HOME="$CCP_STATE_DIR" \
-      nohup env -u GLM_ZAI_CODING_PLAN_KEY "$MUX_BIN" serve --port 18766 --no-monitor \
+      nohup env -u GLM_ZAI_CODING_PLAN_KEY -u LIBRECHAT_FREELLM_API_KEY -u ANTHROPIC_AUTH_TOKEN "$MUX_BIN" serve --port 18766 --no-monitor \
       </dev/null >>"$mux_log" 2>&1 &
     mux_pid=$!
     mux_ready=''
@@ -82,15 +93,26 @@ if gateway_ok; then
 fi
 [ -n "${CLAUDE_CODE_CODEX_MODELS:-}" ] || export CLAUDE_CODE_CODEX_MODELS="$(cat "$MODELS_FILE" 2>/dev/null | tr '\n' ' ' || true)"
 
-export ANTHROPIC_BASE_URL="${GLM_BASE_URL:-https://api.z.ai/api/anthropic}"
-if [ -n "${GLM_ZAI_CODING_PLAN_KEY:-}" ]; then
-  export ANTHROPIC_AUTH_TOKEN="$GLM_ZAI_CODING_PLAN_KEY"
-fi
-export ANTHROPIC_MODEL="${GLM_MODEL:-glm-5.4}"
-export ANTHROPIC_SMALL_FAST_MODEL="${GLM_FAST_MODEL:-glm-5.3-flash}"
-export ANTHROPIC_DEFAULT_OPUS_MODEL="$ANTHROPIC_MODEL"
-export ANTHROPIC_DEFAULT_SONNET_MODEL="$ANTHROPIC_MODEL"
-export ANTHROPIC_DEFAULT_HAIKU_MODEL="$ANTHROPIC_SMALL_FAST_MODEL"
-export CLAUDE_CODE_LOCAL_PROVIDER=zai
+case "$provider" in
+  zai)
+    export ANTHROPIC_BASE_URL="${GLM_BASE_URL:-https://api.z.ai/api/anthropic}"
+    if [ -n "${GLM_ZAI_CODING_PLAN_KEY:-}" ]; then
+      export ANTHROPIC_AUTH_TOKEN="$GLM_ZAI_CODING_PLAN_KEY"
+    fi
+    export ANTHROPIC_MODEL="${GLM_MODEL:-glm-5.4}"
+    export ANTHROPIC_SMALL_FAST_MODEL="${GLM_FAST_MODEL:-glm-5.3-flash}"
+    ;;
+  freellm)
+    : "${FREELLM_BASE_URL:?Укажите FREELLM_BASE_URL в окружении}"
+    : "${LIBRECHAT_FREELLM_API_KEY:?Укажите LIBRECHAT_FREELLM_API_KEY в окружении}"
+    export ANTHROPIC_BASE_URL="$FREELLM_BASE_URL"
+    export ANTHROPIC_AUTH_TOKEN="$LIBRECHAT_FREELLM_API_KEY"
+    export ANTHROPIC_SMALL_FAST_MODEL="${FREELLM_FAST_MODEL:-deepseek-v4.1-flash-free}"
+    ;;
+esac
+export ANTHROPIC_DEFAULT_OPUS_MODEL="${ANTHROPIC_MODEL:-}"
+export ANTHROPIC_DEFAULT_SONNET_MODEL="${ANTHROPIC_MODEL:-}"
+export ANTHROPIC_DEFAULT_HAIKU_MODEL="${ANTHROPIC_SMALL_FAST_MODEL:-}"
+export CLAUDE_CODE_LOCAL_PROVIDER="$provider"
 export USE_BUILTIN_RIPGREP=0 DISABLE_AUTOUPDATER=1 DISABLE_INSTALLATION_CHECKS=1 DISABLE_TELEMETRY=1
 exec bun run "$ROOT/source/claude-oss.tsx" "$@"

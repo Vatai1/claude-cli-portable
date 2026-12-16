@@ -11,7 +11,7 @@ import {
 } from '@anthropic-ai/sdk'
 import { getModelStrings } from './modelStrings.js'
 import { CODEX_CATALOG_ERROR, getCodexModelStatus } from './codexGateway.js'
-import { getLocalProviderModelOptions } from './localProviderModels.js'
+import { assertCodexEnabled, decodeLocalProviderModel, resolveLocalProviderModel } from './localProviderModels.js'
 import { normalizeModelStringForAPI } from './model.js'
 
 // Cache valid models to avoid repeated API calls
@@ -38,6 +38,21 @@ export async function validateModel(
     }
   }
 
+  const apiModel = normalizeModelStringForAPI(normalizedModel)
+  let provider
+  try {
+    provider = resolveLocalProviderModel(apiModel)
+  } catch (error) {
+    return { valid: false, error: error instanceof Error ? error.message : String(error) }
+  }
+  if (provider) {
+    try {
+      if (provider.kind === 'codex') assertCodexEnabled(apiModel)
+      else if (!decodeLocalProviderModel(apiModel) && getCodexModelStatus(apiModel) === 'available') throw new Error('Model is ambiguous between providers')
+    } catch (error) { return { valid: false, error: error instanceof Error ? error.message : String(error) } }
+    return { valid: true }
+  }
+
   // Check if it's a known alias (these are always valid)
   const lowerModel = normalizedModel.toLowerCase()
   if ((MODEL_ALIASES as readonly string[]).includes(lowerModel)) {
@@ -45,15 +60,16 @@ export async function validateModel(
   }
 
   // These models are configured by the user or discovered by the local gateway.
-  const apiModel = normalizeModelStringForAPI(normalizedModel)
   const codex = getCodexModelStatus(apiModel)
-  if (codex === 'catalog-unavailable') {
+  if (codex === 'catalog-unavailable' || /^gpt-/i.test(apiModel) && codex !== 'available') {
     return { valid: false, error: CODEX_CATALOG_ERROR }
+  }
+  if (codex === 'available') {
+    try { assertCodexEnabled(apiModel) } catch (error) { return { valid: false, error: error instanceof Error ? error.message : String(error) } }
   }
   if (
     normalizedModel === process.env.ANTHROPIC_CUSTOM_MODEL_OPTION ||
-    codex === 'available' ||
-    getLocalProviderModelOptions().some(option => option.value === apiModel)
+    codex === 'available'
   ) {
     return { valid: true }
   }

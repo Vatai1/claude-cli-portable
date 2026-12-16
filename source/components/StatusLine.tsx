@@ -27,11 +27,14 @@ import { getCurrentSessionTitle } from '../utils/sessionStorage.js';
 import { doesMostRecentAssistantMessageExceed200k, getCurrentUsage } from '../utils/tokens.js';
 import { getCurrentWorktreeSession } from '../utils/worktree.js';
 import { isVimModeEnabled } from './PromptInput/utils.js';
+import { SubscriptionUsage, QUOTA_PROVIDERS } from './SubscriptionUsage.js';
+
+const localQuotas = ['freellm', 'zai'].includes(process.env.CLAUDE_CODE_LOCAL_PROVIDER ?? '');
 export function statusLineShouldDisplay(settings: ReadonlySettings): boolean {
   // Assistant mode: statusline fields (model, permission mode, cwd) reflect the
   // REPL/daemon process, not what the agent child is actually running. Hide it.
   if (feature('KAIROS') && getKairosActive()) return false;
-  return settings?.statusLine !== undefined;
+  return settings?.statusLine !== undefined || localQuotas;
 }
 function buildStatusLineCommandInput(permissionMode: PermissionMode, exceeds200kTokens: boolean, settings: ReadonlySettings, messages: Message[], addedDirs: string[], mainLoopModel: ModelName, vimMode?: VimMode): StatusLineCommandInput {
   const agentType = getMainThreadAgentType();
@@ -310,10 +313,13 @@ function StatusLineInner({
   // flexShrink:0 so a 0→1 row change when the command finishes steals
   // a row from ScrollBox and shifts content. Reserve the row while loading
   // (same trick as PromptInputFooterLeftSide).
-  return <Box paddingX={paddingX} gap={2}>
+  return <Box paddingX={paddingX} flexDirection="column">
       {statusLineText ? <Text dimColor wrap="truncate">
           <Ansi>{statusLineText}</Ansi>
-        </Text> : isFullscreenEnvEnabled() ? <Text> </Text> : null}
+        </Text> : settings.statusLine && isFullscreenEnvEnabled() ? <Text> </Text> : null}
+      {localQuotas && checkHasTrustDialogAccepted() && <>
+        {QUOTA_PROVIDERS.map(p => React.createElement(SubscriptionUsage, { ...p, key: p.id }))}
+      </>}
     </Box>;
 }
 

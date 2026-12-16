@@ -20,7 +20,7 @@ import {
   CODEX_GATEWAY_URL,
   getCodexModelStatus,
 } from 'src/utils/model/codexGateway.js'
-import { getAlternateModelProvider } from 'src/utils/model/localProviderModels.js'
+import { assertCodexEnabled, decodeLocalProviderModel, getAlternateModelProvider, resolveLocalProviderModel } from 'src/utils/model/localProviderModels.js'
 import {
   getAPIProvider,
   isFirstPartyAnthropicBaseUrl,
@@ -108,10 +108,13 @@ export async function getAnthropicClient({
   source?: string
 }): Promise<Anthropic> {
   const apiModel = model === undefined ? undefined : normalizeModelStringForAPI(model)
+  const provider = resolveLocalProviderModel(apiModel)
   const codex = getCodexModelStatus(apiModel)
-  if (codex === 'catalog-unavailable') throw new Error(CODEX_CATALOG_ERROR)
-  const alternate = getAlternateModelProvider(apiModel)
-  if (codex || alternate) {
+  if (provider && provider.id !== 'codex' && !decodeLocalProviderModel(apiModel ?? '') && codex === 'available') throw new Error('Model is ambiguous between providers')
+  if (!provider && (codex === 'catalog-unavailable' || (apiModel && /^gpt-/i.test(apiModel)))) throw new Error(CODEX_CATALOG_ERROR)
+  if (provider?.kind === 'codex' || (!provider && codex === 'available')) assertCodexEnabled(apiModel)
+  const alternate = provider?.kind === 'anthropic-compatible' ? getAlternateModelProvider(apiModel) : undefined
+  if (provider?.kind === 'codex' || (!provider && codex === 'available') || alternate) {
     const baseURL = alternate?.baseURL ?? CODEX_GATEWAY_URL
     const origin = new URL(baseURL).origin
     const fetchProvider = fetchOverride ?? globalThis.fetch
@@ -125,7 +128,7 @@ export async function getAnthropicClient({
         authorization: null,
         'X-Claude-Code-Session-Id': getSessionId(),
       },
-      fetch: (input, init) => {
+      fetch: async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input))
         if (url.origin !== origin) {
           throw new Error('Request URL does not match the selected model provider')
@@ -148,8 +151,25 @@ export async function getAnthropicClient({
           const value = incoming.get(name)
           if (value !== null) headers.set(name, value)
         }
+        if (!alternate) assertCodexEnabled(apiModel)
+        if (provider) {
+          const current = resolveLocalProviderModel(apiModel)
+          if (!current || current.id !== provider.id || current.baseURL !== provider.baseURL || current.secret !== provider.secret) throw new Error('Selected model provider changed')
+        } else if (getCodexModelStatus(apiModel) !== 'available') {
+          throw new Error(CODEX_CATALOG_ERROR)
+        }
+        let body = init?.body
+        if (/\/messages(?:\/count_tokens)?\/?$/.test(url.pathname)) {
+          const raw = body ?? (input instanceof Request ? await input.clone().text() : undefined)
+          if (typeof raw !== 'string') throw new Error('Invalid model request body')
+          let payload: any
+          try { payload = JSON.parse(raw) } catch { throw new Error('Invalid model request body') }
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload) || payload.model !== apiModel) throw new Error('Request model does not match selected provider')
+          payload.model = decodeLocalProviderModel(apiModel ?? '')?.model ?? apiModel
+          body = JSON.stringify(payload)
+        }
         if (alternate) headers.set('authorization', `Bearer ${alternate.token}`)
-        return fetchProvider(input, { ...init, headers, redirect: 'error' })
+        return fetchProvider(input, { ...init, body, headers, redirect: 'error' })
       },
     })
   }

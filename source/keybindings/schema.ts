@@ -80,6 +80,7 @@ export const KEYBINDING_ACTIONS = [
   // Chat input actions
   'chat:cancel',
   'chat:killAgents',
+  'chat:sessionBack',
   'chat:cycleMode',
   'chat:modelPicker',
   'chat:fastMode',

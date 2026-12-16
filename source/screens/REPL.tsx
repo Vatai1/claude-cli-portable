@@ -30,7 +30,9 @@ import { useTerminalNotification } from '../ink/useTerminalNotification.js';
 import { hasCursorUpViewportYankBug } from '../ink/terminal.js';
 import { createFileStateCacheWithSizeLimit, mergeFileStateCaches, READ_FILE_STATE_CACHE_SIZE } from '../utils/fileStateCache.js';
 import { updateLastInteractionTime, getLastInteractionTime, getOriginalCwd, getProjectRoot, getSessionId, switchSession, setCostStateForRestore, getTurnHookDurationMs, getTurnHookCount, resetTurnHookDuration, getTurnToolDurationMs, getTurnToolCount, resetTurnToolDuration, getTurnClassifierDurationMs, getTurnClassifierCount, resetTurnClassifierDuration } from '../bootstrap/state.js';
-import { pushReturnSession } from '../utils/sessionBackstack.js';
+import { pushReturnSession, popReturnableSession } from '../utils/sessionBackstack.js';
+import { getLastSessionLog } from '../utils/sessionStorage.js';
+import { useKeybinding } from '../keybindings/useKeybinding.js';
 import { asSessionId, asAgentId } from '../types/ids.js';
 import { logForDebugging } from '../utils/debug.js';
 import { QueryGuard } from '../utils/QueryGuard.js';
@@ -315,6 +317,16 @@ function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 0 ? Math.round((sorted[mid - 1]! + sorted[mid]!) / 2) : sorted[mid]!;
+}
+
+/**
+ * Ctrl+X Ctrl+B (chat:sessionBack) — возврат в сессию, из которой провалились.
+ * Должен рендериться внутри KeybindingSetup: useKeybinding читает контекст
+ * кейнбиндингов, который в теле самого REPL равен null (провайдер — ребёнок REPL).
+ */
+function SessionBackKeybindings({ onSessionBack }: { onSessionBack: () => void }): React.ReactNode {
+  useKeybinding('chat:sessionBack', onSessionBack, { context: 'Chat' })
+  return null
 }
 
 /**
@@ -1952,6 +1964,37 @@ export function REPL({
       throw error;
     }
   }, [resetLoadingState, setAppState]);
+
+  // Ctrl+X Ctrl+B — возврат в сессию, из которой провалились (шорткат /back).
+  const handleSessionBackShortcut = useCallback(async () => {
+    const targetId = popReturnableSession(getSessionId());
+    if (!targetId) {
+      addNotification({
+        key: 'session-back-empty',
+        text: 'Возврат: некуда — переходов в другие чаты не было',
+        priority: 'low',
+      });
+      return;
+    }
+    const log = await getLastSessionLog(targetId);
+    if (!log) {
+      addNotification({
+        key: 'session-back-missing',
+        text: `Возврат: сессия ${targetId} не найдена`,
+        priority: 'low',
+      });
+      return;
+    }
+    try {
+      await resume(targetId, log, 'back');
+    } catch (error) {
+      addNotification({
+        key: 'session-back-error',
+        text: `Возврат не удался: ${(error as Error).message}`,
+        priority: 'low',
+      });
+    }
+  }, [resume, addNotification]);
 
   // Lazy init: useRef(createX()) would call createX on every render and
   // discard the result. LRUCache construction inside FileStateCache is
@@ -4555,6 +4598,7 @@ export function REPL({
   const mainReturn = <KeybindingSetup>
       <AnimatedTerminalTitle isAnimating={titleIsAnimating} title={terminalTitle} disabled={titleDisabled} noPrefix={showStatusInTerminalTab} />
       <GlobalKeybindingHandlers {...globalKeybindingProps} />
+      <SessionBackKeybindings onSessionBack={() => { void handleSessionBackShortcut() }} />
       {feature('VOICE_MODE') ? <VoiceKeybindingHandler voiceHandleKeyEvent={voice.handleKeyEvent} stripTrailing={voice.stripTrailing} resetAnchor={voice.resetAnchor} isActive={!toolJSX?.isLocalJSXCommand} /> : null}
       <CommandKeybindingHandlers onSubmit={onSubmit} isActive={!toolJSX?.isLocalJSXCommand} />
       {/* ScrollKeybindingHandler must mount before CancelRequestHandler so

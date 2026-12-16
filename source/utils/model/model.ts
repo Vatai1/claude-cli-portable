@@ -28,6 +28,8 @@ import { LIGHTNING_BOLT } from '../../constants/figures.js'
 import { isModelAllowed } from './modelAllowlist.js'
 import { type ModelAlias, isModelAlias } from './aliases.js'
 import { capitalize } from '../stringUtils.js'
+import { readProviderRegistry } from './providerRegistry.js'
+import { encodeLocalProviderModel } from './localProviderModels.js'
 
 export type ModelShortName = string
 export type ModelName = string
@@ -66,7 +68,20 @@ export function getUserSpecifiedModelSetting(): ModelSetting | undefined {
     specifiedModel = modelOverride
   } else {
     const settings = getSettings_DEPRECATED() || {}
-    specifiedModel = process.env.ANTHROPIC_MODEL || settings.model || undefined
+    let registryDefault: string | undefined
+    try {
+      const registry = readProviderRegistry()
+      const d = registry.defaultModel
+      if (d) {
+        const provider = registry.providers.find(p => p.id === d.providerId)
+        if (provider?.enabled && provider.models.includes(d.model) && !provider.disabledModels.includes(d.model)) {
+          registryDefault = ['codex', 'zai', 'freellm'].includes(d.providerId) ? d.model : encodeLocalProviderModel(d.providerId, d.model)
+        } else {
+          process.stderr.write(`Предупреждение: дефолтная модель ${d.model} (${d.providerId}) недоступна, используется модель по умолчанию.\n`)
+        }
+      }
+    } catch {}
+    specifiedModel = registryDefault || process.env.ANTHROPIC_MODEL || settings.model || undefined
   }
 
   // Ignore the user-specified model if it's not in the availableModels allowlist.

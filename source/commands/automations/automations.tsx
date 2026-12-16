@@ -1,8 +1,10 @@
 import * as React from 'react'
 import { useCallback, useEffect, useState } from 'react'
 import {
+  getOriginalCwd,
   getProjectRoot,
   getSessionCronTasks,
+  getSessionId,
   setScheduledTasksEnabled,
   type SessionCronTask,
 } from '../../bootstrap/state.js'
@@ -36,10 +38,24 @@ import {
   type TextFieldState,
 } from './textField.js'
 import { isHotkey } from '../../utils/hotkey.js'
+import { sessionsForTaskPrompt } from './taskSessions.js'
 import { formatTableRow } from '../../utils/tableRow.js'
+import { LogSelector } from '../../components/LogSelector.js'
+import { filterResumableSessions } from '../resume/resume.js'
+import type { LogOption } from '../../types/logs.js'
+import type { LocalJSXCommandContext } from '../../types/command.js'
+import { validateUuid } from '../../utils/uuid.js'
+import {
+  getSessionIdFromLog,
+  isLiteLog,
+  loadFullLog,
+  loadSameRepoMessageLogs,
+} from '../../utils/sessionStorage.js'
+import { getWorktreePaths } from '../../utils/getWorktreePaths.js'
 
 type Props = {
   onDone: LocalJSXCommandOnDone
+  context?: Pick<LocalJSXCommandContext, 'resume'>
 }
 
 type Row = {
@@ -141,7 +157,7 @@ function TextFieldView({
   )
 }
 
-export function Automations({ onDone }: Props): React.ReactNode {
+export function Automations({ onDone, context }: Props): React.ReactNode {
   const [rows, setRows] = useState<Row[]>([])
   const [selected, setSelected] = useState(0)
   const [mode, setMode] = useState<Mode>('list')
@@ -167,6 +183,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
   const [commandNames, setCommandNames] = useState<string[]>([])
   const [hintIndex, setHintIndex] = useState(0)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [sessionLogs, setSessionLogs] = useState<LogOption[] | null>(null)
 
   // Имена команд для подсказки в промпте («/…»). Динамический импорт —
   // commands.ts уже загружен (он загрузил эту команду), цикл исключён.
@@ -371,7 +388,59 @@ export function Automations({ onDone }: Props): React.ReactNode {
     }
   }, [rows, selected, refresh])
 
+  /** Сессии, где задание выполнялось: s в деталях открывает выбор, Enter — проваливается. */
+  const openTaskSessions = useCallback(async () => {
+    const row = rows[selected]
+    if (!row) return
+    setBusy(true)
+    setNotice(undefined)
+    try {
+      const paths = await getWorktreePaths(getOriginalCwd())
+      const all = await loadSameRepoMessageLogs(paths)
+      const resumable = filterResumableSessions(all, getSessionId())
+      const matches = sessionsForTaskPrompt(resumable, row.task.prompt)
+      if (matches.length === 0) {
+        setNotice(
+          'Сессий с этим заданием не найдено — оно ещё не срабатывало (или выполнялось в текущем чате)',
+        )
+        return
+      }
+      setSessionLogs(matches)
+    } catch (error) {
+      setNotice(`Не удалось загрузить сессии: ${(error as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }, [rows, selected])
+
+  const handleSessionSelect = useCallback(
+    async (log: LogOption) => {
+      const sessionId = validateUuid(getSessionIdFromLog(log))
+      if (!sessionId) {
+        setNotice('Не удалось открыть сессию')
+        setSessionLogs(null)
+        return
+      }
+      const fullLog = isLiteLog(log) ? await loadFullLog(log) : log
+      setBusy(true)
+      try {
+        await context?.resume?.(sessionId, fullLog, 'slash_command_picker')
+        onDone(undefined, { display: 'skip' })
+      } catch (error) {
+        setNotice(`Не удалось открыть сессию: ${(error as Error).message}`)
+        setSessionLogs(null)
+      } finally {
+        setBusy(false)
+      }
+    },
+    [context, onDone],
+  )
+
   useInput((input, key) => {
+    // Выбор сессии: LogSelector сам владеет вводом (стрелки, поиск, Enter, Esc).
+    if (sessionLogs !== null) {
+      return
+    }
     if (mode === 'edit') {
       if (editStep === 'schedule') {
         const result = applyTextFieldKey(editCronField, input, key)
@@ -623,6 +692,8 @@ export function Automations({ onDone }: Props): React.ReactNode {
         startEdit()
       } else if (isHotkey(input, 'd')) {
         setConfirmDelete(true)
+      } else if (isHotkey(input, 's')) {
+        void openTaskSessions()
       } else if (isHotkey(input, 'q')) {
         close()
       }
@@ -913,6 +984,16 @@ export function Automations({ onDone }: Props): React.ReactNode {
     )
   }
 
+  if (sessionLogs !== null) {
+    return (
+      <LogSelector
+        logs={sessionLogs}
+        onSelect={handleSessionSelect}
+        onCancel={() => setSessionLogs(null)}
+      />
+    )
+  }
+
   if (mode === 'detail' && current) {
     const task = current.task
     const next = nextFireAt(task)
@@ -948,7 +1029,7 @@ export function Automations({ onDone }: Props): React.ReactNode {
         )}
         <Box marginTop={1}>
           <Text dimColor>
-            Esc — к списку · e — изменить · d — удалить · q — выход · время примерное: джиттер планировщика, стреляет только в работающем CLI
+            Esc — к списку · e — изменить · d — удалить · s — сессия задания · q — выход · время примерное: джиттер планировщика
           </Text>
         </Box>
       </Box>
@@ -998,5 +1079,5 @@ export function Automations({ onDone }: Props): React.ReactNode {
   )
 }
 
-export const call: LocalJSXCommandCall = onDone =>
-  Promise.resolve(<Automations onDone={onDone} />)
+export const call: LocalJSXCommandCall = (onDone, context) =>
+  Promise.resolve(<Automations onDone={onDone} context={context} />)

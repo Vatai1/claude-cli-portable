@@ -14,6 +14,7 @@
 
 - Установка: `./install.sh` (Bun 1.3+, `rg`, curl, python3, `shasum`; ставит зависимости в `source/` через `bun.lock` и mux с проверкой SHA-256).
 - Запуск: `./claude-portable` — сам поднимет mux в фоне, если шлюз `127.0.0.1:18766` не работает. Стоп mux: `pkill claude-code-mux`.
+- Изолированный запуск для разработки: `./claude-portable --isolate` — конфиг CLI в `.isolate/` (CLAUDE_CONFIG_DIR), глобальные `~/.claude*` не читаются и не меняются; `.isolate/` не коммитится.
 - Дымовая проверка: `./claude-portable --version`; полные проверки `-p 'Ответь ровно OK'` для `gpt-*` и `glm-5.4` — в README.md, раздел «Проверка» (расходуют квоту; GLM может вернуть 429).
 - Тесты: из `source/` — `bun test` (все) или `bun test utils/attribution.test.ts` (один файл). Линтера, typecheck-конфигурации и CI нет; не выдумывайте их.
 
